@@ -65,5 +65,9 @@
     "What draws the meshes. Auto uses the GPU where the platform has OpenGL and the software rasteriser everywhere else. Software is the exact picture a board without a GPU shows, so choose it to preview one in the editor; GPU is far faster where there is one.": "メッシュを描画するものです。自動はプラットフォームに OpenGL があれば GPU を、なければソフトウェアラスタライザーを使います。ソフトウェアは GPU のないボードが表示するのとまったく同じ画像なので、エディターでそれをプレビューするときに選びます。GPU があるところでは GPU のほうがはるかに速くなります。",
     "What every target uses, unless its own card overrides it": "各ターゲットが使う値です。そのターゲットのカードで上書きしない限り適用されます",
     "all targets": "すべてのターゲット",
-    "Unlit is flat colour. Vertex lit shades each vertex by the scene's lights. Flat shades whole triangles, which is the faceted look. A scene without a Light draws every mesh unlit.": "ライティングなしは単色です。頂点ライティングはシーンのライトで頂点ごとに陰影を付けます。フラットは三角形全体に陰影を付け、角ばった見た目になります。Light のないシーンではすべてのメッシュがライティングなしで描画されます。"
+    "Unlit is flat colour. Vertex lit shades each vertex by the scene's lights. Flat shades whole triangles, which is the faceted look. A scene without a Light draws every mesh unlit.": "ライティングなしは単色です。頂点ライティングはシーンのライトで頂点ごとに陰影を付けます。フラットは三角形全体に陰影を付け、角ばった見た目になります。Light のないシーンではすべてのメッシュがライティングなしで描画されます。",
+    "Bake": "ベイク",
+    "Needs a Mesh on the same object.": "同じオブジェクトにメッシュが必要です。",
+    "The pictures show the mesh as it is.": "画像は今のメッシュを写しています。",
+    "Bakes by itself once the mesh stops changing.": "メッシュの変更が止まると自動でベイクします。"
 }

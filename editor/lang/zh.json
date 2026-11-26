@@ -65,5 +65,9 @@
     "What draws the meshes. Auto uses the GPU where the platform has OpenGL and the software rasteriser everywhere else. Software is the exact picture a board without a GPU shows, so choose it to preview one in the editor; GPU is far faster where there is one.": "由什么绘制网格。自动在平台有 OpenGL 时使用 GPU，其他情况使用软件光栅化器。软件正是没有 GPU 的开发板显示的画面，所以要在编辑器中预览它时选它；有 GPU 的地方 GPU 快得多。",
     "What every target uses, unless its own card overrides it": "所有目标使用的值，除非其自己的卡片覆盖它",
     "all targets": "所有目标",
-    "Unlit is flat colour. Vertex lit shades each vertex by the scene's lights. Flat shades whole triangles, which is the faceted look. A scene without a Light draws every mesh unlit.": "无光照是纯色。顶点光照按场景的光源为每个顶点着色。平面着色为整个三角形着色，呈现多面体外观。没有 Light 的场景中，所有网格都以无光照绘制。"
+    "Unlit is flat colour. Vertex lit shades each vertex by the scene's lights. Flat shades whole triangles, which is the faceted look. A scene without a Light draws every mesh unlit.": "无光照是纯色。顶点光照按场景的光源为每个顶点着色。平面着色为整个三角形着色，呈现多面体外观。没有 Light 的场景中，所有网格都以无光照绘制。",
+    "Bake": "烘焙",
+    "Needs a Mesh on the same object.": "同一对象上需要一个网格。",
+    "The pictures show the mesh as it is.": "图片显示的是网格现在的样子。",
+    "Bakes by itself once the mesh stops changing.": "网格停止变化后会自动烘焙。"
 }

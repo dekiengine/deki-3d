@@ -94,6 +94,14 @@ inline int TexelBytes(TexelFormat format)
     return 2;
 }
 
+/// Where a texture keeps a second image, the size of its first, beside it.
+enum class SurfaceLayer : uint8_t
+{
+    None = 0,
+    Right = 1,  // the texture is two images wide
+    Below = 2,  // the texture is two images tall
+};
+
 /// A texture the rasterizer can sample: 8-bit indices into an RGB565
 /// palette, or texels of `format`. Dimensions are powers of two so the sampler
 /// masks instead of dividing.
@@ -112,11 +120,40 @@ struct Texture3D
     // How the GPU samples it (Deki::TextureFilter, its image's setting). The
     // software rasteriser draws Point.
     Deki::TextureFilter filter = Deki::TextureFilter::Point;
+    // An impostor's pictures have a second image beside the first: which way
+    // the surface faces at each pixel, its normal in the object's own space,
+    // 0 to 1 a channel. The GPU lights each pixel of the first image from
+    // it, as the mesh the pictures are of is lit; the software rasteriser
+    // draws the first image alone. `width` and `height` are of both.
+    SurfaceLayer surface = SurfaceLayer::None;
     // Changes whenever the data behind the pointers does (NextRevision()), so
     // a GPU backend can keep its upload. 0: not tracked, uploaded each use.
     uint32_t revision = 0;
 
     bool Valid() const { return pixels != nullptr && width > 0 && height > 0; }
+};
+
+/// How an impostor's card is made of the three pictures round the line of
+/// sight (Material3D::pictures). The card's own texture coordinates run 0 to
+/// 1 across it and up it; each picture says where on itself a place on the
+/// card is, and the GPU blends the three, pixel by pixel.
+struct PictureBlend
+{
+    struct Picture
+    {
+        float corner[2];  // its top left corner in the image, in texture coordinates
+        // How far a texel moves for a whole depth, seen from the line of sight
+        // and not from where the picture was taken: in the picture's own
+        // measure, 0 to 1 across it and down it.
+        float moves[2];
+        // The card in the picture's measure: with the card's across and up
+        // each -1 to 1, a place on it is at across * lies[0] + up * lies[1] +
+        // 0.5 over the picture, and across * lies[2] + up * lies[3] + 0.5 down it.
+        float lies[4];
+        float share;  // how much of the pixel it is; the three add up to 1
+    };
+    Picture picture[3];
+    float frames = 8.0f;  // pictures to a side of the image
 };
 
 struct Material3D
@@ -126,6 +163,15 @@ struct Material3D
     ShadingModel shading = ShadingModel::Unlit;
     bool doubleSided = false;
     bool alphaTest = false;  // discard texels the texture calls holes
+    // 1 is solid. Below 1 the material is laid over what is drawn already,
+    // this much of it showing, and hides nothing drawn after it (it writes
+    // no depth), so what is behind it must be drawn first. The GPU only: the
+    // software rasteriser draws every material solid.
+    float opacity = 1.0f;
+    // With a texture that has a surface image (Texture3D::surface): the
+    // impostor's card this material draws, as the pictures it is blended
+    // from. The GPU only. Null draws the texture as any other.
+    const PictureBlend* pictures = nullptr;
 
     // A GPU shader drawing this material (deki-rendering's ShaderAsset), and
     // what it reads as uParams and uColor. The software rasteriser draws the

@@ -28,7 +28,7 @@ constexpr uint32_t kChunkJson = 0x4E4F534A;
 constexpr uint32_t kChunkBin = 0x004E4942;
 
 using Bytes = std::vector<unsigned char>;
-using Mat4 = std::array<float, 16>;  // column-major, as glTF stores it
+using GltfMatrix = std::array<float, 16>;  // column-major, as glTF stores it
 
 uint32_t ReadU32(const Bytes& data, size_t at)
 {
@@ -37,14 +37,14 @@ uint32_t ReadU32(const Bytes& data, size_t at)
     return value;
 }
 
-Mat4 Identity()
+GltfMatrix Identity()
 {
     return { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
 }
 
-Mat4 Multiply(const Mat4& a, const Mat4& b)
+GltfMatrix Multiply(const GltfMatrix& a, const GltfMatrix& b)
 {
-    Mat4 r{};
+    GltfMatrix r{};
     for (int col = 0; col < 4; ++col)
     {
         for (int row = 0; row < 4; ++row)
@@ -58,11 +58,11 @@ Mat4 Multiply(const Mat4& a, const Mat4& b)
     return r;
 }
 
-Mat4 NodeMatrix(const json& node)
+GltfMatrix NodeMatrix(const json& node)
 {
     if (node.contains("matrix") && node["matrix"].is_array() && node["matrix"].size() == 16)
     {
-        Mat4 m;
+        GltfMatrix m;
         for (int i = 0; i < 16; ++i)
         {
             m[i] = node["matrix"][i].get<float>();
@@ -484,7 +484,7 @@ try
     size_t positionBase = 1, uvBase = 1, normalBase = 1;
     bool any = false;
 
-    auto emitPrimitive = [&](const json& primitive, const Mat4& world) -> bool
+    auto emitPrimitive = [&](const json& primitive, const GltfMatrix& world) -> bool
     {
         if (primitive.value("mode", 4) != 4)
         {
@@ -599,14 +599,15 @@ try
         return true;
     };
 
-    std::function<bool(int, const Mat4&, int)> visit = [&](int nodeIndex, const Mat4& parent, int depth) -> bool
+    std::function<bool(int, const GltfMatrix&, int)> visit = [&](int nodeIndex, const GltfMatrix& parent,
+                                                                 int depth) -> bool
     {
         if (depth > 256 || nodeIndex < 0 || static_cast<size_t>(nodeIndex) >= root.at("nodes").size())
         {
             return reader.Fail("the node tree is invalid");
         }
         const json& node = root.at("nodes").at(nodeIndex);
-        const Mat4 world = Multiply(parent, NodeMatrix(node));
+        const GltfMatrix world = Multiply(parent, NodeMatrix(node));
         if (node.contains("mesh"))
         {
             const json& mesh = root.at("meshes").at(node["mesh"].get<int>());
@@ -686,7 +687,8 @@ catch (const std::exception& e)
     return false;
 }
 
-bool ConvertGltfToObj(const std::string& path, const std::string& tempDirectory, GltfConversion& out, std::string& error)
+bool ConvertGltfToObj(const std::string& path, const std::string& tempDirectory, GltfConversion& out,
+                      std::string& error)
 {
     Bytes bytes;
     if (!ReadFile(path, bytes))

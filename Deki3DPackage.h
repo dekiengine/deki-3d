@@ -20,12 +20,18 @@
 // A build that has not chosen its features gets all of them, which is what
 // the editor always wants and what a project gets before it configures.
 #define DEKI_FEATURE_3D_SOFTWARE
+#define DEKI_FEATURE_3D_IMPOSTORS
+#endif
+
+#ifdef DEKI_FEATURE_3D_IMPOSTORS
+#include "ImpostorComponent.h"
 #endif
 
 #ifdef DEKI_FEATURE_3D_SOFTWARE
 #include "Mesh3DSettings.h"
 #include "Mesh3DPass.h"
 #include "MeshComponent.h"
+#include "MeshSourceComponent.h"
 #include "Raster3D.h"
 #endif
 

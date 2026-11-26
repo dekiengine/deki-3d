@@ -305,7 +305,11 @@ std::map<std::string, MtlEntry> ParseMaterialLibrary(const std::string& mtlText)
 std::string ResolveRelative(const std::string& baseDirectory, std::string relative)
 {
     std::replace(relative.begin(), relative.end(), '\\', '/');
-    if (baseDirectory.empty())
+    // A full path is already where the file is: the glTF importer names an
+    // image file beside its model so, in the material library it writes.
+    const bool absolute = (!relative.empty() && relative[0] == '/') ||
+                          (relative.size() > 2 && relative[1] == ':' && relative[2] == '/');
+    if (baseDirectory.empty() || absolute)
     {
         return relative;
     }

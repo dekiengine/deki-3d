@@ -29,6 +29,15 @@ hardware FPU that means emulation is only paid at vertex rate.
   pass uses its declared defaults.
 - The scene's `DekiRendering::Light` components light the meshes (below,
   "Lights"). A scene with none draws its lit meshes unlit, and says so.
+- `ImpostorComponent` beside a `MeshComponent` draws the mesh as one flat
+  picture of it while it is small on the screen (below, "Impostors").
+- A component deriving from `MeshSourceComponent` makes a mesh in code, and
+  the `MeshComponent` on the same object draws it. The pass tells it how many
+  pixels across the mesh is, so it can give a cheaper one for a small one,
+  and where the camera is in the mesh's own space and what the view takes in
+  (`ProvideMeshSeen`, a `MeshView`), so a mesh in parts can draw each at its
+  own detail and leave out those off the screen. While shadows are drawn the
+  view is the light's, the detail still the camera's.
 
 ## Lights
 
@@ -52,6 +61,49 @@ along its object's X axis, as in 2D.
 A scene saved with Mesh3DSettings' old light (`lightYaw`, `lightPitch`,
 `ambient`) opens with two Lights in its place on the same object, an Ambient
 one and a Directional one, that light it exactly as before.
+
+## Impostors
+
+A forest of trees a long way off is thousands of triangles nobody can tell
+apart. An **Impostor** on an object with a Mesh draws the mesh as one flat
+card instead, from pictures of it, while it is fewer than **Pixels** across
+on the screen.
+
+The editor takes the pictures by itself: it pictures what the object's Mesh
+draws, a model or a mesh made in code, from 64 directions all round it and
+above, and saves them as an `.impostor` file in `assets/impostors`. It does
+this when an Impostor has no pictures, and again whenever the mesh, its tint
+or the settings below change, once the mesh has stayed the same for a second
+(a tree being shaped is not baked at every step). Objects with the same mesh
+share one set of pictures. **Bake** in the Impostor's Inspector bakes at
+once, and so does the `bake_impostor` tool:
+
+```
+DekiEditor <project> --tool bake_impostor --args '{"object_id": 10}'
+```
+
+A file's name ends in a stamp of the mesh it shows, so pictures of a changed
+mesh never overwrite pictures other objects still show. The files of meshes
+nothing shows any more stay in the project until you delete them.
+
+**Frames** and **Picture Size** on the
+component say how many pictures and how large; eight 128-pixel pictures to a
+side is 8 MB in memory; a tall or wide object's pictures are half as wide
+or half as tall, and take half that.
+
+Each picture is taken twice: of the mesh's colours, and of which way its
+surface faces. On the GPU every pixel of the card is lit from the second, by
+the scene's lights, so a picture is lit as its mesh is, whatever the light
+and however the object is turned. A little above its size the picture comes
+in over the mesh, more of it the smaller the mesh is, so the one gives way to
+the other with nothing seen to change. The software rasteriser draws the
+colours alone, lights the card as a whole, and changes at once.
+
+Each picture also keeps how near its surface is. On the GPU the card is made,
+pixel by pixel, of the three pictures round the line of sight, each moved by
+that depth to where its surface is seen from here, so going round an object
+one picture turns into the next. The software rasteriser shows the nearest
+picture alone.
 
 ## Models
 

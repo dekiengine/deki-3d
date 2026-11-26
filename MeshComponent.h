@@ -3,6 +3,7 @@
 #include "Deki3DAPI.h"
 #include "Mesh3D.h"
 #include "MeshAsset.h"
+#include "MeshSourceComponent.h"
 
 #include "deki-rendering/RendererComponent.h"
 #include "deki-rendering/ShaderAsset.h"
@@ -78,10 +79,25 @@ public:
     /// primitive is drawn. The pass reads its material table.
     const Deki3D::MeshAsset* Asset() const;
 
-    /// The geometry to draw this frame: the mesh asset when one is assigned
-    /// and loaded, otherwise the built-in primitive. Null while an assigned
-    /// asset has not loaded.
+    /// The geometry to draw this frame: what a MeshSourceComponent on the
+    /// same object provides, else the mesh asset when one is assigned and
+    /// loaded, otherwise the built-in primitive. Null while an assigned asset
+    /// has not loaded, or a source has nothing to draw.
     const Deki3D::Mesh3D* Resolve() const;
+
+    /// The geometry to draw at a size: what a MeshSourceComponent on the same
+    /// object provides for a mesh `pixelsAcross` pixels across on the screen,
+    /// which may be a cheaper one. Everything else is as Resolve() gives it.
+    const Deki3D::Mesh3D* ResolveAt(float pixelsAcross) const;
+
+    /// The geometry to draw as `view` sees it: what a MeshSourceComponent on
+    /// the same object provides for that view, which may draw each of its
+    /// parts at its own detail. Everything else is as ResolveAt gives it.
+    const Deki3D::Mesh3D* ResolveSeen(const Deki3D::MeshView& view, float pixelsAcross) const;
+
+    /// The materials of the mesh a MeshSourceComponent on the same object
+    /// provides, and how many; null when the object has no source.
+    const Deki3D::Material3D* SourceMaterials(uint16_t& outCount) const;
 
     /// Returns false, so the 2D path draws nothing: Mesh3DPass rasterises the
     /// mesh instead. The component derives from RendererComponent because that

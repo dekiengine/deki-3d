@@ -8,6 +8,44 @@ breaking change bumps the minor across the editor, the engine and every
 package together, so a package with no changes of its own is still released
 alongside one that has them.
 
+## Unreleased
+
+### Added
+- **Meshes made in code.** A component deriving from `MeshSourceComponent`
+  provides a mesh and its materials, and the `MeshComponent` on the same
+  object draws them in place of a mesh asset or a primitive. The Trees
+  package grows its trees this way.
+- **A mesh's size on the screen.** The pass tells a mesh's source how many
+  pixels across the mesh is (`MeshSourceComponent::ProvideMeshAt`), so the
+  source can give a cheaper mesh for a small one. A tree draws fewer leaves
+  far away this way.
+- **Where a mesh is seen from.** `MeshSourceComponent::ProvideMeshSeen` gives
+  a source the camera in the mesh's own space and the view's clip transform
+  (`MeshView`), for a mesh in parts that each have their own detail: the
+  Terrain package draws near ground finely, far ground coarsely, and none off
+  the screen. Shadow maps ask too, with the light's view and the camera's
+  detail. A source without parts is asked as before.
+- **Empty submeshes cost nothing on the GPU.** A submesh with no triangles
+  (a part left out of the view) is skipped before its uniforms are set.
+- **Impostors.** An **Impostor** beside a Mesh draws the mesh as one flat
+  picture of it while it is small on the screen. The editor bakes the
+  pictures, 64 of them from all round the mesh and above, from whatever the
+  Mesh draws (a model, a tree grown in code) into an `.impostor` asset, by
+  itself whenever the pictures are missing or the mesh changed; objects with
+  the same mesh share them. **Bake** in the Inspector and the `bake_impostor`
+  tool bake at once. Each picture is taken
+  twice, of the mesh's colours and of which way its surface faces, and the
+  GPU lights every pixel of the first from the second: a picture is lit as
+  its mesh is, under any light and however the object is turned. The
+  software rasteriser lights the card as a whole. On the GPU the picture
+  comes in over the mesh a little above its size, so the one gives way to
+  the other with nothing seen to change, and the card is made of the three
+  pictures round the line of sight, each moved by its baked depth so they
+  show the same spot: going round an object, one picture turns into the next.
+- **Materials laid over what is drawn.** `Material3D::opacity` below 1 lays
+  a material over the frame, that much of it showing, on the GPU. An
+  impostor's picture comes in this way.
+
 ## 0.40.0
 
 ### Added

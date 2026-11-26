@@ -13,6 +13,7 @@ class CameraComponent;
 namespace Deki3D
 {
 class MeshComponent;
+class ImpostorAsset;
 
 /// Draws every MeshComponent the renderer hands it, into the same framebuffer
 /// the 2D content uses.
@@ -74,6 +75,14 @@ private:
     /// The materials `mesh` draws with, in m_Materials: its asset's, with the
     /// component's settings over them, in `shading`.
     void BuildMaterials(const MeshComponent& mesh, ShadingModel shading);
+    /// How many pixels across `mesh`'s bounds are on the screen, placed by
+    /// `model` on an object scaled by `scale` at most.
+    float PixelsAcross(const Mesh3D& mesh, const Deki::Mat4& model, float scale) const;
+    /// Draws `pictures` in place of the mesh of `obj`: one card, laid where
+    /// the picture nearest the line of sight was taken. With `shows` below 1
+    /// that much of it is laid over the mesh, which is drawn already.
+    void DrawImpostor(const Deki::Object* obj, const ImpostorAsset& pictures, const Deki::Mat4& model,
+                      const Deki::Mat4& rotation, ShadingModel shading, float shows);
     /// The GPU backend, made on first use; null where there is none.
     Mesh3DBackend* Gpu();
 
@@ -89,6 +98,10 @@ private:
     // overrides. A member, so its storage is reused across objects and frames.
     std::vector<Material3D> m_Materials;
     Deki::Mat4 m_ViewProjection;
+    // How many pixels a length of 1 covers at a distance of 1 from the camera.
+    float m_PixelsAtOne = 0.0f;
+    // Where the meshes are seen from, in the world.
+    Deki::Vector3 m_Eye;
 
     // The frame's target, kept so a flush can start the next batch on it.
     uint8_t* m_Buffer = nullptr;
@@ -112,6 +125,7 @@ private:
     std::vector<ShadowLight> m_ShadowLights;
     struct Caster
     {
+        const Deki::Object* object;
         const MeshComponent* mesh;
         Deki::Mat4 model;
     };

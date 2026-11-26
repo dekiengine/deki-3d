@@ -169,10 +169,11 @@ public:
     struct Uniforms
     {
         GLint mvp, model, normalMatrix, ambient, lightCount, shading, hasNormals, affine, snap, viewport;
-        GLint texture, texMode, alphaTest, tint, time, params, color;
+        GLint texture, texMode, alphaTest, tint, opacity, time, params, color;
         GLint shadowMatrix0, shadowMatrix1, shadowBias, shadowMap0, shadowMap1;
         GLint lightPosition[RasterConfig::kMaxLights], lightDirection[RasterConfig::kMaxLights];
         GLint lightColor[RasterConfig::kMaxLights], lightCone[RasterConfig::kMaxLights];
+        GLint picture[9];
     };
     struct Program
     {
@@ -325,7 +326,9 @@ public:
     }
 
 private:
-    explicit GLDevice(std::shared_ptr<GLContext> context) : m_Context(std::move(context)), m_GL(m_Context->Functions())
+    explicit GLDevice(std::shared_ptr<GLContext> context)
+        : m_Context(std::move(context)),
+          m_GL(m_Context->Functions())
     {
     }
 
@@ -412,6 +415,7 @@ private:
         program.u.time = at("u.uTime");
         program.u.params = at("u.uParams");
         program.u.color = at("u.uColor");
+        program.u.opacity = at("u.uOpacity");
         program.u.shadowMatrix0 = at("u.uShadowMatrix0");
         program.u.shadowMatrix1 = at("u.uShadowMatrix1");
         program.u.shadowBias = at("u.uShadowBias");
@@ -435,6 +439,11 @@ private:
             program.u.lightColor[l] = at(name);
             std::snprintf(name, sizeof(name), "u.uLightCone.data[%d]", l);
             program.u.lightCone[l] = at(name);
+        }
+        for (int p = 0; p < 9; ++p)
+        {
+            std::snprintf(name, sizeof(name), "u.uPicture.data[%d]", p);
+            program.u.picture[p] = at(name);
         }
         // The compiler writes a read of a member as "u.uTime"; the struct's
         // declaration names it without the "u.".
@@ -544,7 +553,8 @@ private:
 // The backend
 // ---------------------------------------------------------------------------
 
-GLMesh3DBackend::GLMesh3DBackend(GLDevice& device) : m_Device(device)
+GLMesh3DBackend::GLMesh3DBackend(GLDevice& device)
+    : m_Device(device)
 {
 }
 
@@ -681,7 +691,8 @@ void GLMesh3DBackend::DrawShadowCaster(int slot, const Mesh3D& mesh, const Mater
     for (uint16_t s = 0; s < mesh.submeshCount; ++s)
     {
         const Submesh3D& sub = mesh.submeshes[s];
-        if (static_cast<uint64_t>(sub.firstIndex) + sub.indexCount > mesh.indexCount)
+        // Nothing to draw (a piece left out of the view), or past the end.
+        if (sub.indexCount < 3 || static_cast<uint64_t>(sub.firstIndex) + sub.indexCount > mesh.indexCount)
         {
             continue;
         }
@@ -705,6 +716,7 @@ void GLMesh3DBackend::DrawShadowCaster(int slot, const Mesh3D& mesh, const Mater
         gl.Uniform1i(u.texture, 0);
         gl.Uniform3f(u.params, material.shaderParams.x, material.shaderParams.y, material.shaderParams.z);
         gl.Uniform1i(u.alphaTest, material.alphaTest ? 1 : 0);
+        gl.Uniform1f(u.opacity, 1.0f);
         const Texture3D* tex = material.texture;
         if (tex && tex->Valid() && material.alphaTest)
         {
@@ -790,10 +802,10 @@ void GLMesh3DBackend::BeginFrame(uint8_t* buffer, int32_t width, int32_t height,
     // buffer as layers; read back otherwise (the editor, a display that does
     // not present through GL, a scene that keeps its frame).
     GLPresenter* presenter = config.composeOnGpu ? GLPresenter::Active() : nullptr;
-    m_Presenter = presenter && &presenter->Context() == m_Device.Context() &&
-                          presenter->TakesLayers(width, height, format)
-                      ? presenter
-                      : nullptr;
+    m_Presenter =
+        presenter && &presenter->Context() == m_Device.Context() && presenter->TakesLayers(width, height, format)
+            ? presenter
+            : nullptr;
     // Which way the meshes reach the screen, said once and again whenever it
     // changes, since the two differ so much in cost.
     const int mode = m_Presenter ? 1 : 2;
@@ -879,8 +891,7 @@ void GLMesh3DBackend::Cover(const Mesh3D& mesh, const Deki::Mat4& mvp)
 {
     const Deki::Vector3& lo = mesh.boundsMin;
     const Deki::Vector3& hi = mesh.boundsMax;
-    const bool noBounds =
-        lo.x > hi.x || lo.y > hi.y || lo.z > hi.z || (lo.x == hi.x && lo.y == hi.y && lo.z == hi.z);
+    const bool noBounds = lo.x > hi.x || lo.y > hi.y || lo.z > hi.z || (lo.x == hi.x && lo.y == hi.y && lo.z == hi.z);
     bool whole = noBounds;
     float minX = 0.0f, minY = 0.0f, maxX = 0.0f, maxY = 0.0f;
     for (int i = 0; i < 8 && !whole; ++i)
@@ -929,9 +940,8 @@ void GLMesh3DBackend::Cover(const Mesh3D& mesh, const Deki::Mat4& mvp)
     }
 }
 
-void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials,
-                               uint16_t materialCount, const Deki::Mat4& mvp, const Deki::Mat4& normalMatrix,
-                               const Deki::Mat4& model)
+void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, uint16_t materialCount,
+                               const Deki::Mat4& mvp, const Deki::Mat4& normalMatrix, const Deki::Mat4& model)
 {
     if (!m_Ready || !mesh.vertices || !mesh.indices || mesh.layout.positionOffset < 0 || mesh.vertexCount == 0)
     {
@@ -966,7 +976,8 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials,
     for (uint16_t s = 0; s < mesh.submeshCount; ++s)
     {
         const Submesh3D& sub = mesh.submeshes[s];
-        if (static_cast<uint64_t>(sub.firstIndex) + sub.indexCount > mesh.indexCount)
+        // Nothing to draw (a piece left out of the view), or past the end.
+        if (sub.indexCount < 3 || static_cast<uint64_t>(sub.firstIndex) + sub.indexCount > mesh.indexCount)
         {
             continue;
         }
@@ -988,8 +999,7 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials,
                 const Light3D& light = m_Config.lights[l];
                 gl.Uniform4f(u.lightPosition[l], light.position.x, light.position.y, light.position.z,
                              static_cast<float>(light.kind));
-                gl.Uniform4f(u.lightDirection[l], light.direction.x, light.direction.y, light.direction.z,
-                             light.range);
+                gl.Uniform4f(u.lightDirection[l], light.direction.x, light.direction.y, light.direction.z, light.range);
                 gl.Uniform4f(u.lightColor[l], light.color.x, light.color.y, light.color.z, 0.0f);
                 // Its shadow map, 1 or 2, or 0 for none.
                 const float map = light.shadow >= 0 && light.shadow < m_Config.shadowCount
@@ -1029,12 +1039,42 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials,
         gl.Uniform3f(u.params, material.shaderParams.x, material.shaderParams.y, material.shaderParams.z);
         gl.Uniform1i(u.shading, static_cast<GLint>(material.shading));
         gl.Uniform1i(u.alphaTest, material.alphaTest ? 1 : 0);
+        // A material laid over what is drawn already: blended, its colour
+        // already multiplied by how much of it shows, and writing no depth.
+        const bool laidOver = material.opacity < 1.0f;
+        gl.Uniform1f(u.opacity, std::min(std::max(material.opacity, 0.0f), 1.0f));
+        if (laidOver)
+        {
+            gl.Enable(gl::BLEND);
+            gl.BlendFunc(gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
+            gl.DepthMask(gl::kFalse);
+        }
+        else
+        {
+            gl.Disable(gl::BLEND);
+            gl.DepthMask(m_Config.depthWrite ? gl::kTrue : gl::kFalse);
+        }
         const Texture3D* tex = material.texture;
         if (tex && tex->Valid())
         {
             m_Device.BindTexture(*tex);
             const bool coverageOnly = !tex->palette && tex->format == TexelFormat::ALPHA8;
-            gl.Uniform1i(u.texMode, coverageOnly ? 2 : 1);
+            // An impostor's card: its pictures blended, and lit from the surface image beside them.
+            int colour = 1;
+            if (material.pictures && tex->surface != SurfaceLayer::None)
+            {
+                colour = tex->surface == SurfaceLayer::Right ? 3 : 4;
+                for (int p = 0; p < 3; ++p)
+                {
+                    const PictureBlend::Picture& picture = material.pictures->picture[p];
+                    gl.Uniform4f(u.picture[p * 3], picture.corner[0], picture.corner[1], picture.moves[0],
+                                 picture.moves[1]);
+                    gl.Uniform4f(u.picture[p * 3 + 1], picture.lies[0], picture.lies[1], picture.lies[2],
+                                 picture.lies[3]);
+                    gl.Uniform4f(u.picture[p * 3 + 2], picture.share, material.pictures->frames, 0.0f, 0.0f);
+                }
+            }
+            gl.Uniform1i(u.texMode, coverageOnly ? 2 : colour);
         }
         else
         {
@@ -1060,7 +1100,10 @@ namespace
 {
 
 /// Writes the pixels the meshes drew (alpha set) from a bottom-up RGBA
-/// readback of the rectangle into the framebuffer, in its format.
+/// readback of the rectangle into the framebuffer, in its format. A pixel
+/// only a material laid over the frame reached (Material3D::opacity) has
+/// part alpha, and its colour already multiplied by it: it goes over what
+/// the framebuffer holds.
 template <Deki::ColorFormat F>
 void Composite(const uint8_t* rgba, uint8_t* buffer, int32_t width, int32_t x0, int32_t y0, int32_t x1, int32_t y1)
 {
@@ -1072,9 +1115,19 @@ void Composite(const uint8_t* rgba, uint8_t* buffer, int32_t width, int32_t x0, 
         uint8_t* row = buffer + static_cast<size_t>(y) * width * bpp;
         for (int32_t x = 0; x < w; ++x, src += 4)
         {
-            if (src[3] != 0)
+            if (src[3] == 255)
             {
                 DekiPixel::WriteDstPixel<F>(row, static_cast<size_t>(x0 + x), src[0], src[1], src[2], 255);
+            }
+            else if (src[3] != 0)
+            {
+                uint8_t r, g, b, a;
+                DekiPixel::ReadDstPixel<F>(row, static_cast<size_t>(x0 + x), r, g, b, a);
+                const uint32_t under = 255u - src[3];
+                const auto over = [under](uint8_t top, uint8_t below)
+                { return static_cast<uint8_t>(std::min(255u, top + (below * under + 127u) / 255u)); };
+                DekiPixel::WriteDstPixel<F>(row, static_cast<size_t>(x0 + x), over(src[0], r), over(src[1], g),
+                                            over(src[2], b), 255);
             }
         }
     }
@@ -1104,12 +1157,10 @@ void GLMesh3DBackend::EndFrame()
     switch (m_Format)
     {
         case Deki::ColorFormat::RGB565:
-            Composite<Deki::ColorFormat::RGB565>(m_Readback.data(), m_Buffer, m_Width, m_MinX, m_MinY, m_MaxX,
-                                                 m_MaxY);
+            Composite<Deki::ColorFormat::RGB565>(m_Readback.data(), m_Buffer, m_Width, m_MinX, m_MinY, m_MaxX, m_MaxY);
             break;
         case Deki::ColorFormat::RGB888:
-            Composite<Deki::ColorFormat::RGB888>(m_Readback.data(), m_Buffer, m_Width, m_MinX, m_MinY, m_MaxX,
-                                                 m_MaxY);
+            Composite<Deki::ColorFormat::RGB888>(m_Readback.data(), m_Buffer, m_Width, m_MinX, m_MinY, m_MaxX, m_MaxY);
             break;
         case Deki::ColorFormat::ARGB8888:
             Composite<Deki::ColorFormat::ARGB8888>(m_Readback.data(), m_Buffer, m_Width, m_MinX, m_MinY, m_MaxX,

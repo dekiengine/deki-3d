@@ -3,6 +3,9 @@
 #include <deki/LogSystem.h>
 
 #include "Mesh3DBackend.h"  // NextRevision
+#include "MeshSourceComponent.h"
+
+#include <deki/Object.h>
 
 #include <vector>
 
@@ -100,6 +103,8 @@ void BuildPyramid(PrimitiveStorage& s)
 
 }  // namespace
 
+MeshSourceComponent::~MeshSourceComponent() = default;
+
 MeshComponent::MeshComponent() = default;
 
 MeshComponent::~MeshComponent()
@@ -109,6 +114,16 @@ MeshComponent::~MeshComponent()
 
 const Deki3D::Mesh3D* MeshComponent::Resolve() const
 {
+    // A mesh made in code wins over the asset and the primitive.
+    if (const Deki::Object* owner = GetOwner())
+    {
+        if (const MeshSourceComponent* source = owner->GetComponent<MeshSourceComponent>())
+        {
+            // Providing may build the mesh, which is the source's own business.
+            return const_cast<MeshSourceComponent*>(source)->ProvideMesh();
+        }
+    }
+
     // An assigned asset wins. AssetRef loads lazily, so this returns null
     // until the asset arrives, and the pass draws nothing until then.
     if (mesh.HasGuid())
@@ -170,6 +185,28 @@ const Deki3D::Mesh3D* MeshComponent::Resolve() const
 
     m_BuiltPrimitive = primitive;
     return &m_Mesh;
+}
+
+const Deki3D::Mesh3D* MeshComponent::ResolveAt(float pixelsAcross) const
+{
+    const Deki::Object* owner = GetOwner();
+    const MeshSourceComponent* source = owner ? owner->GetComponent<MeshSourceComponent>() : nullptr;
+    return source ? const_cast<MeshSourceComponent*>(source)->ProvideMeshAt(pixelsAcross) : Resolve();
+}
+
+const Deki3D::Mesh3D* MeshComponent::ResolveSeen(const Deki3D::MeshView& view, float pixelsAcross) const
+{
+    const Deki::Object* owner = GetOwner();
+    const MeshSourceComponent* source = owner ? owner->GetComponent<MeshSourceComponent>() : nullptr;
+    return source ? const_cast<MeshSourceComponent*>(source)->ProvideMeshSeen(view, pixelsAcross) : Resolve();
+}
+
+const Deki3D::Material3D* MeshComponent::SourceMaterials(uint16_t& outCount) const
+{
+    outCount = 0;
+    const Deki::Object* owner = GetOwner();
+    const MeshSourceComponent* source = owner ? owner->GetComponent<MeshSourceComponent>() : nullptr;
+    return source ? const_cast<MeshSourceComponent*>(source)->ProvideMaterials(outCount) : nullptr;
 }
 
 const Deki3D::MeshAsset* MeshComponent::Asset() const

@@ -6,6 +6,10 @@
 
 #include "MeshAsset.h"
 #include "Deki3DInit.h"
+#include "Deki3DPackage.h"  // which features this build has
+#ifdef DEKI_FEATURE_3D_IMPOSTORS
+#include "ImpostorAsset.h"
+#endif
 
 #include <deki/assets/AssetManager.h>
 
@@ -71,6 +75,9 @@ static MeshLoaderRegistrar s_MeshLoaderRegistrar;
 void Deki3DInitSystem()
 {
     Deki3D::Deki3DRegisterMeshLoader();
+#ifdef DEKI_FEATURE_3D_IMPOSTORS
+    Deki3D::Deki3DRegisterImpostorLoader();
+#endif
     Deki3DKeepMesh3DPass();
 }
 

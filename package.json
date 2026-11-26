@@ -25,6 +25,15 @@
         "MeshComponent",
         "Mesh3DSettings"
       ]
+    },
+    {
+      "id": "impostors",
+      "displayName": "Impostors",
+      "buildDefine": "DEKI_FEATURE_3D_IMPOSTORS",
+      "defaultEnabled": true,
+      "componentTypes": [
+        "ImpostorComponent"
+      ]
     }
   ],
   "dependencies": {

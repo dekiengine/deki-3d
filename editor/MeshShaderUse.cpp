@@ -49,9 +49,18 @@ uniform float2 uViewport;
 uniform float uTime;             // seconds, for a shader that moves
 uniform float3 uParams;          // the component's shader parameters
 uniform float4 uColor;           // the component's shader colour
-uniform int uTexMode;            // 0 none, 1 colour texels, 2 coverage only (ALPHA8)
+uniform int uTexMode;            // 0 none, 1 colour texels, 2 coverage only (ALPHA8), 3 and 4 an impostor's
+                                 // card: its pictures' colour texels, with the surface's normals and depth to
+                                 // their right (3) or below them (4), blended as uPicture says
 uniform int uAlphaTest;          // discard the texels the texture calls holes
 uniform float4 uTint;
+uniform float uOpacity;          // 1 solid; below 1, how much shows of a material laid over what is drawn already
+// An impostor's card (Mesh3D.h's PictureBlend): three vectors for each of the
+// three pictures round the line of sight. [0] xy its corner of the image, zw
+// how far a texel moves for a whole depth; [1] the card's across and up in
+// the picture's measure; [2] x its share of the pixel, y the pictures to a
+// side of the image.
+uniform float4 uPicture[9];
 
 Texture2D uTexture;
 SamplerState uTextureSampler;
@@ -174,6 +183,38 @@ struct Fragment
 )";
 
 const char* const kMeshShaderTail = R"(
+// One of an impostor's pictures at a place on its card: its colour and
+// coverage, and in `facing` which way its surface faces there. `card` runs -1
+// to 1 across the card and up it. The picture was taken from one side and is
+// seen from another, so its texel is moved, by how near its surface is, to
+// where that surface is seen from here: the three pictures then show the same
+// spot. A moved texel stays in its own picture.
+float4 PictureAt(int which, float2 card, out float3 facing)
+{
+    const float4 place = uPicture[which * 3];
+    const float4 lies = uPicture[which * 3 + 1];
+    const float2 beside = uTexMode == 3 ? float2(0.5, 0.0) : float2(0.0, 0.5);
+    const float2 size = (float2(1.0, 1.0) - beside) / uPicture[2].y;
+    const float2 at = float2(dot(lies.xy, card), dot(lies.zw, card)) + 0.5;
+    const float4 surface = uTexture.Sample(uTextureSampler, place.xy + clamp(at, 0.012, 0.988) * size + beside);
+    facing = surface.xyz * 2.0 - 1.0;
+    // The depth here says where to look; the depth there says how right that
+    // was. Half way between the two is close where the surface is smooth and
+    // does not jump across an edge where it is not.
+    const float nearHere = surface.a * 2.0 - 1.0;
+    const float2 first = at + place.zw * nearHere;
+    const float nearThere =
+        uTexture.Sample(uTextureSampler, place.xy + clamp(first, 0.012, 0.988) * size + beside).a * 2.0 - 1.0;
+    const float2 moved = at + place.zw * ((nearHere + nearThere) * 0.5);
+    float4 texel = uTexture.Sample(uTextureSampler, place.xy + clamp(moved, 0.012, 0.988) * size);
+    // Off the picture's own edge there is nothing of it.
+    if (at.x < 0.0 || at.y < 0.0 || at.x > 1.0 || at.y > 1.0)
+    {
+        texel.a = 0.0;
+    }
+    return texel;
+}
+
 struct VertexIn
 {
     [[vk::location(0)]] float3 position : POSITION;
@@ -242,11 +283,41 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
     float4 colour = i.color * uTint;
     float coverage = 1.0;
     float2 uv = i.uvw / i.w;
-    if (uTexMode != 0)
+    // An impostor's card: the three pictures round the line of sight, each
+    // counting for its share and only where it has the object, so one
+    // picture's gaps are filled from the others and the card's edge is the
+    // object's. `pictured` is which way the surface faces, in the object's
+    // own space, blended the same way.
+    float3 pictured = float3(0.0, 0.0, 0.0);
+    if (uTexMode >= 3)
+    {
+        const float2 card = uv * 2.0 - 1.0;
+        float3 facing0 = float3(0.0, 0.0, 0.0);
+        float3 facing1 = float3(0.0, 0.0, 0.0);
+        float3 facing2 = float3(0.0, 0.0, 0.0);
+        const float4 picture0 = PictureAt(0, card, facing0);
+        float4 picture1 = float4(0.0, 0.0, 0.0, 0.0);
+        float4 picture2 = float4(0.0, 0.0, 0.0, 0.0);
+        if (uPicture[5].x > 0.0)
+        {
+            picture1 = PictureAt(1, card, facing1);
+        }
+        if (uPicture[8].x > 0.0)
+        {
+            picture2 = PictureAt(2, card, facing2);
+        }
+        const float3 counts = float3(uPicture[2].x, uPicture[5].x, uPicture[8].x) *
+                              float3(picture0.a, picture1.a, picture2.a);
+        coverage = counts.x + counts.y + counts.z;
+        const float whole = max(coverage, 0.0001);
+        colour = float4((picture0.rgb * counts.x + picture1.rgb * counts.y + picture2.rgb * counts.z) / whole, 1.0);
+        pictured = (facing0 * counts.x + facing1 * counts.y + facing2 * counts.z) / whole;
+    }
+    else if (uTexMode != 0)
     {
         float4 texel = uTexture.Sample(uTextureSampler, uv);
         coverage = texel.a;
-        if (uTexMode == 1)
+        if (uTexMode != 2)
         {
             // The texel alone, as the software rasteriser draws it: vertex
             // colour and tint colour only untextured and coverage-only meshes.
@@ -268,18 +339,26 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
         face = -face;
     }
 
+    // The surface an impostor's card pictures, turned as the object is: each
+    // pixel is lit as the mesh it is a picture of is, whatever the light and
+    // however the object is turned. Not made unit: it is the mesh's normals
+    // as they blend across a triangle, which is shorter between two corners,
+    // and a vertex lit mesh is that much dimmer there too.
+    pictured = mul((float3x3)uNormalMatrix, pictured);
+
     float3 light = i.light;
     if (uShading == 0)
     {
         light = float3(1.0, 1.0, 1.0);
     }
+    else if (uTexMode >= 3 || uShading == 2)
+    {
+        // Per pixel: a picture from the surface it shows, a flat mesh from its face.
+        light = LightAt(i.position, uTexMode >= 3 ? pictured : face);
+    }
     else if (uShading == 1)
     {
         light = Shadowed(i.light, i.shaded0, i.shaded1, i.position);
-    }
-    else if (uShading == 2)
-    {
-        light = LightAt(i.position, face);
     }
     float4 base = float4(colour.rgb * light, 1.0);
 
@@ -290,13 +369,18 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
     f.uv = uv;
     float vertexLen = length(i.normal);
     f.normal = (uShading == 2 || uHasNormals == 0 || vertexLen == 0.0) ? face : i.normal / vertexLen;
+    if (uTexMode >= 3)
+    {
+        f.normal = pictured;
+    }
     f.light = light;
     f.position = i.position;
     f.pixel = i.clip.xy;
-    // Opaque: the meshes cover what is below them, as in the rasteriser.
-    return float4(Shade(f).rgb, 1.0);
+    // Solid unless the material is laid over what is drawn already; then its
+    // colour comes already multiplied by how much of it shows.
+    return float4(Shade(f).rgb * uOpacity, uOpacity);
 #else
-    return base;
+    return float4(base.rgb * uOpacity, uOpacity);
 #endif
 }
 )";
