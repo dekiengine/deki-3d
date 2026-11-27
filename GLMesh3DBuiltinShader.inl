@@ -157,8 +157,7 @@ void main()
                     _422 = -u.uLightDirection.data[_421].xyz;
                     _423 = 1.0;
                 }
-                float _503 = dot(n, _422);
-                vec3 _507 = u.uLightColor.data[_421].xyz * ((isnan(0.0) ? _503 : (isnan(_503) ? 0.0 : max(_503, 0.0))) * _423);
+                vec3 _507 = u.uLightColor.data[_421].xyz * (max(dot(n, _422), 0.0) * _423);
                 if (u.uLightCone.data[_421].z > 1.5)
                 {
                     _21 += _507;
@@ -444,7 +443,7 @@ void main()
         float _310 = counts.y;
         float _312 = counts.z;
         float coverage_1 = (_309 + _310) + _312;
-        float _314 = isnan(9.9999997473787516355514526367188e-05) ? coverage_1 : (isnan(coverage_1) ? 9.9999997473787516355514526367188e-05 : max(coverage_1, 9.9999997473787516355514526367188e-05));
+        float _314 = max(coverage_1, 9.9999997473787516355514526367188e-05);
         coverage = coverage_1;
         pictured = ((((facing0 * _309) + (facing1 * _310)) + (facing2 * _312)) / vec3(_314)) * mat3(u.uNormalMatrix[0].xyz, u.uNormalMatrix[1].xyz, u.uNormalMatrix[2].xyz);
         colour = vec4((((_894.xyz * _309) + (colour.xyz * _310)) + (picture2.xyz * _312)) / vec3(_314), 1.0);
@@ -586,8 +585,7 @@ void main()
                         _1216 = -u.uLightDirection.data[_1215].xyz;
                         _1217 = 1.0;
                     }
-                    float _1297 = dot(pictured, _1216);
-                    vec3 _1301 = u.uLightColor.data[_1215].xyz * ((isnan(0.0) ? _1297 : (isnan(_1297) ? 0.0 : max(_1297, 0.0))) * _1217);
+                    vec3 _1301 = u.uLightColor.data[_1215].xyz * (max(dot(pictured, _1216), 0.0) * _1217);
                     if (u.uLightCone.data[_1215].z > 1.5)
                     {
                         _1207 += _1301;
@@ -789,12 +787,7 @@ void main()
                 _1725.y = _1442;
                 _1339 = _1725;
             }
-            vec3 _1337 = (_1205 + (_1206 * _1339.x)) + (_1207 * _1339.y);
-            bvec3 _1748 = isnan(_1337);
-            bvec3 _1749 = isnan(vec3(2.0));
-            vec3 _1750 = min(_1337, vec3(2.0));
-            vec3 _1751 = vec3(_1748.x ? vec3(2.0).x : _1750.x, _1748.y ? vec3(2.0).y : _1750.y, _1748.z ? vec3(2.0).z : _1750.z);
-            light = vec3(_1749.x ? _1337.x : _1751.x, _1749.y ? _1337.y : _1751.y, _1749.z ? _1337.z : _1751.z);
+            light = min((_1205 + (_1206 * _1339.x)) + (_1207 * _1339.y), vec3(2.0));
         }
         else
         {
@@ -977,12 +970,7 @@ void main()
                     _1729.y = _1628;
                     _1525 = _1729;
                 }
-                vec3 _860 = (vary1 + (vary6 * _1525.x)) + (vary7 * _1525.y);
-                bvec3 _1753 = isnan(_860);
-                bvec3 _1754 = isnan(vec3(2.0));
-                vec3 _1755 = min(_860, vec3(2.0));
-                vec3 _1756 = vec3(_1753.x ? vec3(2.0).x : _1755.x, _1753.y ? vec3(2.0).y : _1755.y, _1753.z ? vec3(2.0).z : _1755.z);
-                light = vec3(_1754.x ? _860.x : _1756.x, _1754.y ? _860.y : _1756.y, _1754.z ? _860.z : _1756.z);
+                light = min((vary1 + (vary6 * _1525.x)) + (vary7 * _1525.y), vec3(2.0));
             }
             else
             {
@@ -1150,8 +1138,7 @@ void main()
                     _422 = -u.uLightDirection.data[_421].xyz;
                     _423 = 1.0;
                 }
-                float _503 = dot(n, _422);
-                vec3 _507 = u.uLightColor.data[_421].xyz * ((isnan(0.0) ? _503 : (isnan(_503) ? 0.0 : max(_503, 0.0))) * _423);
+                vec3 _507 = u.uLightColor.data[_421].xyz * (max(dot(n, _422), 0.0) * _423);
                 if (u.uLightCone.data[_421].z > 1.5)
                 {
                     _21 += _507;
@@ -1435,7 +1422,7 @@ void main()
         float _310 = counts.y;
         float _312 = counts.z;
         float coverage_1 = (_309 + _310) + _312;
-        float _314 = isnan(9.9999997473787516355514526367188e-05) ? coverage_1 : (isnan(coverage_1) ? 9.9999997473787516355514526367188e-05 : max(coverage_1, 9.9999997473787516355514526367188e-05));
+        float _314 = max(coverage_1, 9.9999997473787516355514526367188e-05);
         coverage = coverage_1;
         pictured = ((((facing0 * _309) + (facing1 * _310)) + (facing2 * _312)) / vec3(_314)) * mat3(u.uNormalMatrix[0].xyz, u.uNormalMatrix[1].xyz, u.uNormalMatrix[2].xyz);
         colour = vec4((((_894.xyz * _309) + (colour.xyz * _310)) + (picture2.xyz * _312)) / vec3(_314), 1.0);
@@ -1577,8 +1564,7 @@ void main()
                         _1216 = -u.uLightDirection.data[_1215].xyz;
                         _1217 = 1.0;
                     }
-                    float _1297 = dot(pictured, _1216);
-                    vec3 _1301 = u.uLightColor.data[_1215].xyz * ((isnan(0.0) ? _1297 : (isnan(_1297) ? 0.0 : max(_1297, 0.0))) * _1217);
+                    vec3 _1301 = u.uLightColor.data[_1215].xyz * (max(dot(pictured, _1216), 0.0) * _1217);
                     if (u.uLightCone.data[_1215].z > 1.5)
                     {
                         _1207 += _1301;
@@ -1780,12 +1766,7 @@ void main()
                 _1725.y = _1442;
                 _1339 = _1725;
             }
-            vec3 _1337 = (_1205 + (_1206 * _1339.x)) + (_1207 * _1339.y);
-            bvec3 _1748 = isnan(_1337);
-            bvec3 _1749 = isnan(vec3(2.0));
-            vec3 _1750 = min(_1337, vec3(2.0));
-            vec3 _1751 = vec3(_1748.x ? vec3(2.0).x : _1750.x, _1748.y ? vec3(2.0).y : _1750.y, _1748.z ? vec3(2.0).z : _1750.z);
-            light = vec3(_1749.x ? _1337.x : _1751.x, _1749.y ? _1337.y : _1751.y, _1749.z ? _1337.z : _1751.z);
+            light = min((_1205 + (_1206 * _1339.x)) + (_1207 * _1339.y), vec3(2.0));
         }
         else
         {
@@ -1968,12 +1949,7 @@ void main()
                     _1729.y = _1628;
                     _1525 = _1729;
                 }
-                vec3 _860 = (vary1 + (vary6 * _1525.x)) + (vary7 * _1525.y);
-                bvec3 _1753 = isnan(_860);
-                bvec3 _1754 = isnan(vec3(2.0));
-                vec3 _1755 = min(_860, vec3(2.0));
-                vec3 _1756 = vec3(_1753.x ? vec3(2.0).x : _1755.x, _1753.y ? vec3(2.0).y : _1755.y, _1753.z ? vec3(2.0).z : _1755.z);
-                light = vec3(_1754.x ? _860.x : _1756.x, _1754.y ? _860.y : _1756.y, _1754.z ? _860.z : _1756.z);
+                light = min((vary1 + (vary6 * _1525.x)) + (vary7 * _1525.y), vec3(2.0));
             }
             else
             {
