@@ -162,7 +162,7 @@ public:
             m_GL.DeleteTextures(1, &entry.second.texture);
         }
         m_GL.DeleteBuffers(2, m_ScratchBuffers);
-        m_GL.DeleteTextures(1, &m_ScratchTexture);
+        m_GL.DeleteTextures(kScratchTextures, m_ScratchTexture);
         m_GL.DeleteVertexArrays(1, &m_VertexArray);
         m_GL.DeleteProgram(m_Builtin.id);
         for (auto& entry : m_Custom)
@@ -183,6 +183,7 @@ public:
         GLint lightPosition[RasterConfig::kMaxLights], lightDirection[RasterConfig::kMaxLights];
         GLint lightColor[RasterConfig::kMaxLights], lightCone[RasterConfig::kMaxLights];
         GLint picture[9];
+        GLint textures, shaderTexture[Material3D::kShaderTextures];
     };
     struct Program
     {
@@ -258,10 +259,28 @@ public:
         Point(kColor, 4, gl::UNSIGNED_BYTE, true, l.stride, l.colorOffset, 1.0f, 1.0f, 1.0f, 1.0f);
     }
 
-    /// Binds `tex`'s upload to unit 0.
-    void BindTexture(const Texture3D& tex)
+    /// Binds `tex`'s upload to texture unit `unit`: 0 a material's own, from
+    /// kFirstShaderTextureUnit its shader's. The active unit is 0 after.
+    void BindTexture(const Texture3D& tex, int unit = 0)
     {
-        GLuint id = m_ScratchTexture;
+        m_GL.ActiveTexture(gl::TEXTURE0 + static_cast<GLenum>(unit));
+        BindOnActiveUnit(tex, unit == 0 ? 0 : unit - kFirstShaderTextureUnit + 1);
+        if (unit != 0)
+        {
+            m_GL.ActiveTexture(gl::TEXTURE0);
+        }
+    }
+
+    /// The texture units of a material's shader textures (Material3D's
+    /// shaderTextures): after the material's own and the two shadow maps.
+    static constexpr int kFirstShaderTextureUnit = 3;
+
+    /// BindTexture's work on the active unit. A texture with no revision is
+    /// uploaded again each time, to scratch texture `scratch`, one for each
+    /// unit so a material's textures do not take each other's place.
+    void BindOnActiveUnit(const Texture3D& tex, int scratch)
+    {
+        GLuint id = m_ScratchTexture[scratch];
         bool upload = true;
         if (tex.revision != 0)
         {
@@ -422,7 +441,7 @@ private:
 
         m_GL.GenVertexArrays(1, &m_VertexArray);
         m_GL.GenBuffers(2, m_ScratchBuffers);
-        m_GL.GenTextures(1, &m_ScratchTexture);
+        m_GL.GenTextures(kScratchTextures, m_ScratchTexture);
 
         const char* renderer = reinterpret_cast<const char*>(m_GL.GetString(gl::RENDERER));
         const char* glVersion = reinterpret_cast<const char*>(m_GL.GetString(gl::VERSION));
@@ -501,12 +520,20 @@ private:
         program.u.shadowBias = at("u.uShadowBias");
         program.u.shadowMap0 = at("uShadowMap0");
         program.u.shadowMap1 = at("uShadowMap1");
+        program.u.textures = at("u.uTextures");
         // Each sampler on its own unit, from the start: a colour and a shadow
         // sampler on one unit is an error at the first draw.
         m_GL.UseProgram(program.id);
         m_GL.Uniform1i(program.u.texture, 0);
         m_GL.Uniform1i(program.u.shadowMap0, 1);
         m_GL.Uniform1i(program.u.shadowMap1, 2);
+        for (int t = 0; t < Material3D::kShaderTextures; ++t)
+        {
+            char textureName[16];
+            std::snprintf(textureName, sizeof(textureName), "uTexture%d", t + 1);
+            program.u.shaderTexture[t] = at(textureName);
+            m_GL.Uniform1i(program.u.shaderTexture[t], kFirstShaderTextureUnit + t);
+        }
         // An array is a struct of its own, its elements in `data`.
         char name[48];
         for (int l = 0; l < RasterConfig::kMaxLights; ++l)
@@ -621,7 +648,8 @@ private:
     std::unordered_map<uint32_t, Program> m_Custom;
     GLuint m_VertexArray = 0;
     GLuint m_ScratchBuffers[2] = { 0, 0 };
-    GLuint m_ScratchTexture = 0;
+    static constexpr int kScratchTextures = 1 + Material3D::kShaderTextures;
+    GLuint m_ScratchTexture[kScratchTextures] = {};
     // Whether this GPU reads ETC2: -1 until the first compressed texture, then 0 or 1.
     int m_ReadsEtc2 = -1;
     std::unordered_map<uint32_t, MeshEntry> m_Meshes;
@@ -810,6 +838,7 @@ void GLMesh3DBackend::DrawShadowCaster(int slot, const Mesh3D& mesh, const Mater
         {
             gl.Uniform1i(u.texMode, 0);
         }
+        gl.Uniform1i(u.textures, 0);  // a shadow is the shape alone
         const GLsizei count = static_cast<GLsizei>(sub.indexCount - sub.indexCount % 3);
         gl.DrawElements(gl::TRIANGLES, count, mesh.indexBytes == 4 ? gl::UNSIGNED_INT : gl::UNSIGNED_SHORT,
                         reinterpret_cast<const void*>(static_cast<uintptr_t>(sub.firstIndex) * mesh.indexBytes));
@@ -1162,6 +1191,17 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
         {
             gl.Uniform1i(u.texMode, 0);
         }
+        int textures = 0;
+        for (int t = 0; t < Material3D::kShaderTextures; ++t)
+        {
+            const Texture3D* extra = material.shaderTextures[t];
+            if (extra && extra->Valid() && u.shaderTexture[t] >= 0)
+            {
+                m_Device.BindTexture(*extra, GLDevice::kFirstShaderTextureUnit + t);
+                textures |= 1 << t;
+            }
+        }
+        gl.Uniform1i(u.textures, textures);
         if (m_Config.backfaceCull && !material.doubleSided)
         {
             gl.Enable(gl::CULL_FACE);

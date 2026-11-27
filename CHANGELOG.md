@@ -42,9 +42,26 @@ alongside one that has them.
   the other with nothing seen to change, and the card is made of the three
   pictures round the line of sight, each moved by its baked depth so they
   show the same spot: going round an object, one picture turns into the next.
+- **Textures for a shader.** `Material3D::shaderTextures` gives a material's
+  shader up to six more images, read as `uTexture1` to `uTexture6`, each
+  with its own filter, mipmaps and wrapping; `uTextures` says which are set.
+  The Terrain package draws its ground map and grain this way.
+- **`f.shadow` in `Shade()`.** How much of each shadow map's light reaches
+  a vertex lit pixel, so a shader that lights a light again per pixel
+  shadows it without reading the map a second time.
+- **Compressed textures.** `Texture3D` can hold ETC2 (RGB8, and RGBA8 with
+  EAC alpha) with its mipmaps. A GPU that reads ETC2 gets it as it is, one
+  that cannot gets it unpacked when it is uploaded. A target with OpenGL
+  gets its impostors compressed when it is built: a quarter the size.
 - **Materials laid over what is drawn.** `Material3D::opacity` below 1 lays
   a material over the frame, that much of it showing, on the GPU. An
   impostor's picture comes in this way.
+
+### Changed
+- **Less work a pixel.** The shading model works out a face's normal from
+  the screen only for a flat mesh or one without normals, and an impostor's
+  turned normal only on its card. On a small GPU that was a good part of
+  every pixel.
 
 ## 0.40.0
 

@@ -303,12 +303,25 @@ float4 Shade(Fragment f)
 - `Shade(Fragment f)`, optional, returns the colour. `f.base` is what the
   shading model would draw; `f.albedo` (texel or vertex colour times tint,
   alpha the coverage), `f.uv`, `f.normal` and `f.position` (world space),
-  `f.light` (per channel, 1 the colour as it is) and `f.pixel` are there to
-  build on. `LightAt(position, normal)` is the scene's light at a world
-  position, shadows and all, for a shader that lights per pixel.
+  `f.light` (per channel, 1 the colour as it is), `f.shadow` (vertex lit: how
+  much of shadow map 1's and 2's light reaches the pixel) and `f.pixel` are
+  there to build on. `LightAt(position, normal)` is the scene's light at a
+  world position, shadows and all, for a shader that lights per pixel.
 - Uniforms: `uTime` (seconds), `uParams` and `uColor` (the component's
   `shaderParams` and `shaderColor`), `uAmbient`, the light arrays, `uTexture`.
   Matrices are row-major: `mul(M, v)`.
+- More images: a material's `shaderTextures` (up to six, set by a
+  `MeshSourceComponent` that makes them) are `uTexture1` to `uTexture6`, each
+  with its own filter, mipmaps and wrapping, so a tiled photo repeats on its
+  own. `uTextures` says which are set, bit 0 for `uTexture1`.
+
+On a small GPU (a one-core Mali-G31) these cost most, measured on the
+Terrain package's ground: reads of large textures, more than arithmetic;
+work the shading model already did done again (`LightAt` where `f.light`
+would do, a second shadow read rather than `f.shadow`), which can make the
+whole program several times slower even where it is never run; and
+`SampleGrad`. Work out what does not change into an image once, read it
+with plain `Sample`, and draw near things first.
 
 The editor compiles the file to GLSL for each device that draws it
 (deki-rendering's README, "Shaders"); one that does not compile is an error

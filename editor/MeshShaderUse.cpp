@@ -61,6 +61,7 @@ uniform float uOpacity;          // 1 solid; below 1, how much shows of a materi
 // the picture's measure; [2] x its share of the pixel, y the pictures to a
 // side of the image.
 uniform float4 uPicture[9];
+uniform int uTextures;           // which of uTexture1 to uTexture6 the material gives: bit 0 uTexture1
 
 Texture2D uTexture;
 SamplerState uTextureSampler;
@@ -68,6 +69,20 @@ Texture2D uShadowMap0;
 SamplerComparisonState uShadowMap0Sampler;
 Texture2D uShadowMap1;
 SamplerComparisonState uShadowMap1Sampler;
+// More images for a shader (Mesh3D.h's Material3D::shaderTextures), each
+// with its own filter, mipmaps and wrapping.
+Texture2D uTexture1;
+SamplerState uTexture1Sampler;
+Texture2D uTexture2;
+SamplerState uTexture2Sampler;
+Texture2D uTexture3;
+SamplerState uTexture3Sampler;
+Texture2D uTexture4;
+SamplerState uTexture4Sampler;
+Texture2D uTexture5;
+SamplerState uTexture5Sampler;
+Texture2D uTexture6;
+SamplerState uTexture6Sampler;
 
 // How much of shadow map `map`'s light (1 or 2) reaches `position`: 0 in its
 // shadow, 1 in its light, between at a shadow's edge (the depth compare
@@ -145,20 +160,28 @@ void LightParts(float3 position, float3 normal, out float3 open, out float3 shad
     }
 }
 
+// How much of shadow map 1's and 2's light reaches `position`, for each
+// whose light falls here at all; 1 for one whose light does not.
+float2 ShadowsAt(float3 shaded0, float3 shaded1, float3 position)
+{
+    float2 reach = float2(1.0, 1.0);
+    if (any(shaded0 > 0.0))
+    {
+        reach.x = ShadowAt(1, position);
+    }
+    if (any(shaded1 > 0.0))
+    {
+        reach.y = ShadowAt(2, position);
+    }
+    return reach;
+}
+
 // The parts put together, through the shadow maps at `position`: at most
 // twice a colour.
 float3 Shadowed(float3 open, float3 shaded0, float3 shaded1, float3 position)
 {
-    float3 light = open;
-    if (any(shaded0 > 0.0))
-    {
-        light += shaded0 * ShadowAt(1, position);
-    }
-    if (any(shaded1 > 0.0))
-    {
-        light += shaded1 * ShadowAt(2, position);
-    }
-    return min(light, 2.0);
+    const float2 reach = ShadowsAt(shaded0, shaded1, position);
+    return min(open + shaded0 * reach.x + shaded1 * reach.y, 2.0);
 }
 
 // The light reaching a surface at `position` facing `normal`, shadows and all.
@@ -177,6 +200,11 @@ struct Fragment
     float2 uv;
     float3 normal;    // world space: the vertex normal, or the face's when flat
     float3 light;     // the shading model's light per channel, 0 to 2 (1 the colour as it is)
+    // Vertex lit: how much of shadow map 1's and 2's light reaches this pixel
+    // (uLightCone's z says which light casts into which), 1 where none is
+    // blocked. A Shade that lights a light again per pixel shadows it with
+    // this, rather than reading the map a second time. 1 lit any other way.
+    float2 shadow;
     float3 position;  // world space
     float2 pixel;     // window position, bottom left (0, 0)
 };
@@ -311,7 +339,13 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
         coverage = counts.x + counts.y + counts.z;
         const float whole = max(coverage, 0.0001);
         colour = float4((picture0.rgb * counts.x + picture1.rgb * counts.y + picture2.rgb * counts.z) / whole, 1.0);
-        pictured = (facing0 * counts.x + facing1 * counts.y + facing2 * counts.z) / whole;
+        // Turned as the object is: each pixel is lit as the mesh it is a
+        // picture of is, whatever the light and however the object is
+        // turned. Not made unit: it is the mesh's normals as they blend
+        // across a triangle, which is shorter between two corners, and a
+        // vertex lit mesh is that much dimmer there too.
+        pictured = mul((float3x3)uNormalMatrix,
+                       (facing0 * counts.x + facing1 * counts.y + facing2 * counts.z) / whole);
     }
     else if (uTexMode != 0)
     {
@@ -330,23 +364,23 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
     }
 
     // The face normal, from screen-space derivatives: they face the viewer,
-    // and a back face's normal does not.
-    float3 face = cross(ddx(i.position), ddy(i.position));
-    float faceLen = length(face);
-    face = faceLen > 0.0 ? face / faceLen : float3(0.0, 0.0, 1.0);
-    if (!frontFacing)
+    // and a back face's normal does not. Worked out only where it is used, a
+    // flat mesh and one without normals of its own: on a small GPU it costs
+    // a good part of a pixel.
+    float3 face = float3(0.0, 0.0, 1.0);
+    if (uShading == 2 || uHasNormals == 0)
     {
-        face = -face;
+        face = cross(ddx(i.position), ddy(i.position));
+        const float faceLen = length(face);
+        face = faceLen > 0.0 ? face / faceLen : float3(0.0, 0.0, 1.0);
+        if (!frontFacing)
+        {
+            face = -face;
+        }
     }
 
-    // The surface an impostor's card pictures, turned as the object is: each
-    // pixel is lit as the mesh it is a picture of is, whatever the light and
-    // however the object is turned. Not made unit: it is the mesh's normals
-    // as they blend across a triangle, which is shorter between two corners,
-    // and a vertex lit mesh is that much dimmer there too.
-    pictured = mul((float3x3)uNormalMatrix, pictured);
-
     float3 light = i.light;
+    float2 shadow = float2(1.0, 1.0);
     if (uShading == 0)
     {
         light = float3(1.0, 1.0, 1.0);
@@ -358,7 +392,8 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
     }
     else if (uShading == 1)
     {
-        light = Shadowed(i.light, i.shaded0, i.shaded1, i.position);
+        shadow = ShadowsAt(i.shaded0, i.shaded1, i.position);
+        light = min(i.light + i.shaded0 * shadow.x + i.shaded1 * shadow.y, 2.0);
     }
     float4 base = float4(colour.rgb * light, 1.0);
 
@@ -369,11 +404,13 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
     f.uv = uv;
     float vertexLen = length(i.normal);
     f.normal = (uShading == 2 || uHasNormals == 0 || vertexLen == 0.0) ? face : i.normal / vertexLen;
+    // `face` is (0, 0, 1) where a mesh with normals has a corner without one.
     if (uTexMode >= 3)
     {
         f.normal = pictured;
     }
     f.light = light;
+    f.shadow = shadow;
     f.position = i.position;
     f.pixel = i.clip.xy;
     // Solid unless the material is laid over what is drawn already; then its

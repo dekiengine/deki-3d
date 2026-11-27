@@ -204,6 +204,13 @@ struct Material3D
     const DekiRendering::ShaderAsset* shader = nullptr;
     Deki::Vector3 shaderParams;
     uint32_t shaderColor = 0xFFFFFFFFu;  // 0xAABBGGRR
+    // More images for `shader`, which reads them as uTexture1 to uTexture6,
+    // each with its own filter, mipmaps and wrapping (uTextures says which
+    // are set, bit 0 for uTexture1). A texture of its own repeats on its own,
+    // where a picture in a corner of one image has to be read with care. The
+    // GPU only: the software rasteriser reads `texture` alone.
+    static constexpr int kShaderTextures = 6;
+    const Texture3D* shaderTextures[kShaderTextures] = {};
 };
 
 /// A range of the index buffer drawn with one material, like one draw call.

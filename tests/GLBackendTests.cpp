@@ -595,6 +595,84 @@ float4 Shade(Fragment f)
     EXPECT_EQ(centre[2], 0);
 }
 
+// A material's shader textures reach its shader as uTexture1 to uTexture6,
+// and uTextures says which it was given.
+TEST(GLBackend, AShaderReadsItsMaterialsOwnTextures)
+{
+    REQUIRE_GPU(gpu);
+    const DekiRendering::ShaderAsset shader = Shader(R"(
+float4 Shade(Fragment f)
+{
+    if (uTextures != 5)
+    {
+        return float4(0.0, 0.0, 0.0, 1.0);
+    }
+    return float4(uTexture1.Sample(uTexture1Sampler, f.uv).r, 0.0, uTexture3.Sample(uTexture3Sampler, f.uv).b, 1.0);
+}
+)");
+    // Two flat images: red, and blue; each its own revision, so each stays
+    // on its own unit across draws.
+    const uint8_t red[4 * 4 * 4] = { 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255,
+                                     255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255,
+                                     255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255,
+                                     255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255 };
+    uint8_t blue[4 * 4 * 4];
+    for (int i = 0; i < 16; ++i)
+    {
+        blue[i * 4] = 0;
+        blue[i * 4 + 1] = 0;
+        blue[i * 4 + 2] = 255;
+        blue[i * 4 + 3] = 255;
+    }
+    const auto image = [](const uint8_t* texels)
+    {
+        Texture3D tex;
+        tex.pixels = texels;
+        tex.format = TexelFormat::RGBA8888;
+        tex.width = tex.height = 4;
+        tex.widthShift = tex.heightShift = 2;
+        tex.revision = NextRevision();
+        return tex;
+    };
+    const Texture3D first = image(red);
+    const Texture3D third = image(blue);
+
+    Cube cube = MakeCube();
+    Material3D material;
+    material.shading = ShadingModel::VertexLit;
+    material.shader = &shader;
+    material.shaderTextures[0] = &first;
+    material.shaderTextures[2] = &third;
+    const auto fb = Draw(*gpu.backend, cube.mesh, material, CornerView(0.3f), Deki::ColorFormat::ARGB8888, {});
+    int centre[3];
+    ReadPixel(fb, Deki::ColorFormat::ARGB8888, static_cast<size_t>(kSize / 2) * kSize + kSize / 2, centre);
+    EXPECT_EQ(centre[0], 255);
+    EXPECT_EQ(centre[1], 0);
+    EXPECT_EQ(centre[2], 255);
+}
+
+// With no shadow maps nothing blocks a light, and f.shadow says so.
+TEST(GLBackend, AShaderSeesNoShadowWhereNoneIsCast)
+{
+    REQUIRE_GPU(gpu);
+    const DekiRendering::ShaderAsset shader =
+        Shader("float4 Shade(Fragment f) { return float4(f.shadow, 0.0, 1.0); }\n");
+    Cube cube = MakeCube();
+    for (ShadingModel model : { ShadingModel::Unlit, ShadingModel::VertexLit, ShadingModel::Flat })
+    {
+        SCOPED_TRACE(static_cast<int>(model));
+        Material3D material;
+        material.shading = model;
+        material.shader = &shader;
+        const auto fb = Draw(*gpu.backend, cube.mesh, material, CornerView(0.3f), Deki::ColorFormat::ARGB8888, {});
+        int centre[3];
+        ReadPixel(fb, Deki::ColorFormat::ARGB8888, static_cast<size_t>(kSize / 2) * kSize + kSize / 2, centre);
+        EXPECT_EQ(centre[0], 255);
+        EXPECT_EQ(centre[1], 255);
+        EXPECT_EQ(centre[2], 0);
+    }
+}
+
 // A frame drawn with a shader that reads the time says so, so a view that
 // renders only on change (the editor's Scene View) keeps it moving; one
 // without does not.
