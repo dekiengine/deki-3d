@@ -7,6 +7,7 @@
 
 #include "deki-rendering/Etc2.h"
 #include "deki-rendering/GLApi.h"
+#include "deki-rendering/GLGpuTimer.h"
 #include "deki-rendering/GLPresenter.h"
 
 #include "Math3D.h"
@@ -175,6 +176,7 @@ public:
     const GL& gl() const { return m_GL; }
     bool MakeCurrent() { return m_Context->MakeCurrent(); }
     const GLContext* Context() const { return m_Context.get(); }
+    GLContext* Context() { return m_Context.get(); }
 
     struct Uniforms
     {
@@ -784,6 +786,7 @@ void GLMesh3DBackend::DrawShadowCaster(int slot, const Mesh3D& mesh, const Mater
     {
         return;
     }
+    Stage("3D shadows");
     const GL& gl = m_Device.gl();
     // Nothing samples a map while it is drawn into.
     for (GLenum unit : { gl::TEXTURE1, gl::TEXTURE2 })
@@ -944,12 +947,29 @@ void GLMesh3DBackend::BeginFrame(uint8_t* buffer, int32_t width, int32_t height,
     }
 }
 
+void GLMesh3DBackend::Stage(const char* stage)
+{
+    if (stage == m_Stage)
+    {
+        return;
+    }
+    DekiGL::GpuTimer& timer = m_Device.Context()->Timer();
+    if (m_Stage)
+    {
+        timer.End();
+    }
+    m_Stage = stage && timer.Begin(stage) ? stage : nullptr;
+}
+
 bool GLMesh3DBackend::Start()
 {
     if (!m_Device.MakeCurrent())
     {
         return false;
     }
+    // The shadow maps are drawn; what sorts below the meshes, pushed now, is
+    // the presenter's to time.
+    Stage(nullptr);
     const GL& gl = m_Device.gl();
     const int32_t width = m_Width;
     const int32_t height = m_Height;
@@ -963,6 +983,7 @@ bool GLMesh3DBackend::Start()
         m_Presenter->PushLayer(m_Buffer, width, height, m_Format);
         std::memset(m_Buffer, 0, Deki::FrameBufferBytes(m_Format, width, height));
         m_Presenter->BindFrame(width, height);
+        Stage("3D meshes");
         gl.SetClearDepth(1.0f);
         gl.DepthMask(gl::kTrue);
         gl.Clear(gl::DEPTH_BUFFER_BIT);
@@ -975,6 +996,7 @@ bool GLMesh3DBackend::Start()
         }
         gl.BindFramebuffer(gl::FRAMEBUFFER, m_Framebuffer);
         gl.Viewport(0, 0, width, height);
+        Stage("3D meshes");
         // Transparent, so EndFrame can tell what the meshes drew.
         gl.ClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         gl.SetClearDepth(1.0f);
@@ -1275,6 +1297,11 @@ void Composite(const uint8_t* rgba, uint8_t* buffer, int32_t width, int32_t x0, 
 
 void GLMesh3DBackend::EndFrame()
 {
+    if (m_Stage && m_Device.MakeCurrent())
+    {
+        Stage(nullptr);
+    }
+    m_Stage = nullptr;
     // Drawn into the presenter's frame: nothing to bring back.
     if (!m_Ready || !m_Drawn || m_Presenter || m_MaxX < m_MinX)
     {
@@ -1288,8 +1315,11 @@ void GLMesh3DBackend::EndFrame()
     const int32_t h = m_MaxY - m_MinY + 1;
     m_Readback.resize(static_cast<size_t>(w) * h * 4);
     gl.PixelStorei(gl::PACK_ALIGNMENT, 4);
-    // GL counts rows from the bottom.
-    gl.ReadPixels(m_MinX, m_Height - 1 - m_MaxY, w, h, gl::RGBA, gl::UNSIGNED_BYTE, m_Readback.data());
+    {
+        DekiGL::GpuStage stage(*m_Device.Context(), "3D readback");
+        // GL counts rows from the bottom.
+        gl.ReadPixels(m_MinX, m_Height - 1 - m_MaxY, w, h, gl::RGBA, gl::UNSIGNED_BYTE, m_Readback.data());
+    }
     m_Device.CheckErrors("drawing meshes");
 
     switch (m_Format)

@@ -11,6 +11,10 @@ alongside one that has them.
 ## Unreleased
 
 ### Added
+- **GPU time for the meshes.** With the render profiler on, the GPU
+  backend times `3D shadows`, `3D meshes` and `3D readback` (deki-rendering's
+  `GpuTimer`), shown in the editor's Render Profiler and a handheld's
+  profile report.
 - **Meshes made in code.** A component deriving from `MeshSourceComponent`
   provides a mesh and its materials, and the `MeshComponent` on the same
   object draws them in place of a mesh asset or a primitive. The Trees

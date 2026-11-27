@@ -34,9 +34,11 @@
 #include "editor/MeshShaderUse.h"
 #include "editor/ObjImporter.h"
 #include "deki-rendering/GLApi.h"
+#include "deki-rendering/GLGpuTimer.h"
 #include "deki-rendering/GLPresenter.h"
 #include "deki-rendering/PixelFormat.h"
 #include "deki-rendering/QuadBlit.h"
+#include "deki-rendering/RenderProfiler.h"
 #include <deki/Time.h>
 
 using namespace Deki3D;
@@ -549,6 +551,41 @@ TEST(GLBackend, UploadsFollowTheRevision)
     EXPECT_EQ(centre[0], 0);
     EXPECT_EQ(centre[1], 255);
     EXPECT_EQ(centre[2], 0);
+}
+
+// With the render profiler on, the GPU's time goes to it stage by stage, a
+// few frames late; with it off, nothing is timed.
+TEST(GLBackend, TheProfilerSeesWhatTheGpuSpentOnEachStage)
+{
+    REQUIRE_GPU(gpu);
+    namespace Profiler = DekiRendering::RenderProfiler;
+    if (!DekiGL::SharedContext()->Timer().Supported())
+    {
+        GTEST_SKIP() << "this GPU cannot time its work";
+    }
+    Cube cube = MakeCube();
+    Material3D material;
+    const View view = CornerView(0.3f);
+
+    Profiler::Enable([]() -> uint64_t { return 1; });
+    for (int frame = 0; frame < 6; ++frame)
+    {
+        Draw(*gpu.backend, cube.mesh, material, view, Deki::ColorFormat::ARGB8888, {});
+        Profiler::CountFrame();
+    }
+    uint32_t frames = 0;
+    const std::vector<Profiler::GpuEntry> stages = Profiler::TakeGpu(frames);
+    Profiler::Enable(nullptr);
+    EXPECT_GE(frames, 3u) << "the frames whose results are in";
+    auto has = [&](const char* name)
+    { return std::any_of(stages.begin(), stages.end(), [&](const Profiler::GpuEntry& e) { return e.name == name; }); };
+    EXPECT_TRUE(has("3D meshes"));
+    EXPECT_TRUE(has("3D readback"));
+
+    Draw(*gpu.backend, cube.mesh, material, view, Deki::ColorFormat::ARGB8888, {});
+    Profiler::Enable([]() -> uint64_t { return 1; });
+    EXPECT_TRUE(Profiler::TakeGpu(frames).empty()) << "nothing timed while it was off";
+    Profiler::Enable(nullptr);
 }
 
 namespace

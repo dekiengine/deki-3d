@@ -72,6 +72,8 @@ private:
     /// Widens the readback rectangle by where `mesh` can land on screen.
     void Cover(const Mesh3D& mesh, const Deki::Mat4& mvp);
     void ReleaseTargets();
+    /// Times the GPU's work from here as `stage`, ending the one before.
+    void Stage(const char* stage);
     /// Makes shadow map `slot` a depth texture `size` pixels square with its
     /// framebuffer, if it is not already. False when the GPU cannot.
     bool EnsureShadowMap(int slot, int size);
@@ -101,6 +103,9 @@ private:
     bool m_Ready = false;    // the batch can draw
     bool m_Started = false;  // Start() has run for this batch
     bool m_Drawn = false;    // a mesh drew since
+    // The GPU stage being timed (DekiGL::GpuTimer): the shadow maps, then
+    // the meshes; null between batches.
+    const char* m_Stage = nullptr;
     // The presenter the batch draws into, or null to read back.
     DekiGL::GLPresenter* m_Presenter = nullptr;
     int m_LoggedMode = 0;  // the path last logged: 1 into the presenter, 2 read back
