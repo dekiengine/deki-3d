@@ -111,7 +111,8 @@ enum Attribute : GLuint
 /// alpha below half in the formats that carry it.
 std::vector<uint8_t> ToRGBA(const Texture3D& tex)
 {
-    const size_t count = static_cast<size_t>(tex.width) * tex.height;
+    // An array's layers one below the other: all of them.
+    const size_t count = static_cast<size_t>(tex.width) * tex.height * std::max<uint16_t>(tex.layers, 1);
     std::vector<uint8_t> out(count * 4);
     if (IsCompressed(tex.format))
     {
@@ -243,7 +244,7 @@ public:
         GLint lightPosition[RasterConfig::kMaxLights], lightDirection[RasterConfig::kMaxLights];
         GLint lightColor[RasterConfig::kMaxLights], lightCone[RasterConfig::kMaxLights];
         GLint picture[9];
-        GLint textures, shaderTexture[Material3D::kShaderTextures];
+        GLint textures, shaderTexture[Material3D::kShaderTextures], shaderArray;
     };
     struct Program
     {
@@ -419,6 +420,52 @@ public:
             m_GL.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, static_cast<GLint>(gl::REPEAT));
             m_GL.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, static_cast<GLint>(gl::REPEAT));
         }
+    }
+
+    /// The array texture unit: after the shader textures'.
+    static constexpr int kArrayUnit = kFirstShaderTextureUnit + Material3D::kShaderTextures;
+
+    /// Binds array texture `tex` (Texture3D::layers) to kArrayUnit, uploading
+    /// it the first time; the active unit is 0 after. False when it cannot
+    /// be: no revision, or a GPU without array textures.
+    bool BindArray(const Texture3D& tex)
+    {
+        if (tex.revision == 0 || tex.layers < 1 || !m_GL.TexImage3D || IsCompressed(tex.format))
+        {
+            return false;
+        }
+        auto [it, fresh] = m_Textures.try_emplace(tex.revision);
+        if (fresh)
+        {
+            m_GL.GenTextures(1, &it->second.texture);
+        }
+        it->second.lastUsed = m_Frame;
+        m_GL.ActiveTexture(gl::TEXTURE0 + static_cast<GLenum>(kArrayUnit));
+        m_GL.BindTexture(gl::TEXTURE_2D_ARRAY, it->second.texture);
+        if (fresh)
+        {
+            const std::vector<uint8_t> rgba = ToRGBA(tex);
+            m_GL.PixelStorei(gl::UNPACK_ALIGNMENT, 4);
+            m_GL.TexImage3D(gl::TEXTURE_2D_ARRAY, 0, static_cast<GLint>(gl::RGBA8), tex.width, tex.height, tex.layers,
+                            0, gl::RGBA, gl::UNSIGNED_BYTE, rgba.data());
+            GLenum minFilter = gl::NEAREST, magFilter = gl::NEAREST;
+            if (tex.filter == Deki::TextureFilter::Bilinear)
+            {
+                minFilter = magFilter = gl::LINEAR;
+            }
+            else if (tex.filter == Deki::TextureFilter::Trilinear)
+            {
+                m_GL.GenerateMipmap(gl::TEXTURE_2D_ARRAY);
+                minFilter = gl::LINEAR_MIPMAP_LINEAR;
+                magFilter = gl::LINEAR;
+            }
+            m_GL.TexParameteri(gl::TEXTURE_2D_ARRAY, gl::TEXTURE_MIN_FILTER, static_cast<GLint>(minFilter));
+            m_GL.TexParameteri(gl::TEXTURE_2D_ARRAY, gl::TEXTURE_MAG_FILTER, static_cast<GLint>(magFilter));
+            m_GL.TexParameteri(gl::TEXTURE_2D_ARRAY, gl::TEXTURE_WRAP_S, static_cast<GLint>(gl::REPEAT));
+            m_GL.TexParameteri(gl::TEXTURE_2D_ARRAY, gl::TEXTURE_WRAP_T, static_cast<GLint>(gl::REPEAT));
+        }
+        m_GL.ActiveTexture(gl::TEXTURE0);
+        return true;
     }
 
     /// A compressed texture into the bound texture object: each of its levels
@@ -641,6 +688,8 @@ private:
             program.u.shaderTexture[t] = at(textureName);
             m_GL.Uniform1i(program.u.shaderTexture[t], kFirstShaderTextureUnit + t);
         }
+        program.u.shaderArray = at("uTextureArray");
+        m_GL.Uniform1i(program.u.shaderArray, kArrayUnit);
         // An array is a struct of its own, its elements in `data`.
         char name[48];
         for (int l = 0; l < RasterConfig::kMaxLights; ++l)
@@ -1343,6 +1392,11 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
                 m_Device.BindTexture(*extra, GLDevice::kFirstShaderTextureUnit + t);
                 textures |= 1 << t;
             }
+        }
+        if (material.shaderArray && material.shaderArray->Valid() && u.shaderArray >= 0 &&
+            m_Device.BindArray(*material.shaderArray))
+        {
+            textures |= 1 << Material3D::kShaderTextures;
         }
         gl.Uniform1i(u.textures, textures);
         if (m_Config.backfaceCull && !material.doubleSided)

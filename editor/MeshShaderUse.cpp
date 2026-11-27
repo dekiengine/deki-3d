@@ -61,7 +61,7 @@ uniform float uOpacity;          // 1 solid; below 1, how much shows of a materi
 // the picture's measure; [2] x its share of the pixel, y the pictures to a
 // side of the image.
 uniform float4 uPicture[9];
-uniform int uTextures;           // which of uTexture1 to uTexture6 the material gives: bit 0 uTexture1
+uniform int uTextures;           // which of uTexture1 to uTexture6 the material gives: bit 0 uTexture1; bit 6 uTextureArray
 
 Texture2D uTexture;
 SamplerState uTextureSampler;
@@ -83,6 +83,10 @@ Texture2D uTexture5;
 SamplerState uTexture5Sampler;
 Texture2D uTexture6;
 SamplerState uTexture6Sampler;
+// An array of images (Material3D::shaderArray), read by their number:
+// uTextureArray.Sample(uTextureArraySampler, float3(uv, number)).
+Texture2DArray uTextureArray;
+SamplerState uTextureArraySampler;
 
 // How much of shadow map `map`'s light (1 or 2) reaches `position`: 0 in its
 // shadow, 1 in its light, between at a shadow's edge (the depth compare

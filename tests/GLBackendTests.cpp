@@ -689,6 +689,53 @@ float4 Shade(Fragment f)
 }
 
 // With no shadow maps nothing blocks a light, and f.shadow says so.
+// An array of images, read by number: three flat layers, red, green and
+// blue; the shader reads the third.
+TEST(GLBackend, AShaderReadsAnArrayOfImagesByNumber)
+{
+    REQUIRE_GPU(gpu);
+    const DekiRendering::ShaderAsset shader = Shader(R"(
+float4 Shade(Fragment f)
+{
+    if ((uTextures & 64) == 0)
+    {
+        return float4(0.0, 0.0, 0.0, 1.0);
+    }
+    return float4(uTextureArray.Sample(uTextureArraySampler, float3(f.uv, 2.0)).rgb, 1.0);
+}
+)");
+    uint8_t texels[4 * 4 * 3 * 4];
+    for (int layer = 0; layer < 3; ++layer)
+    {
+        for (int i = 0; i < 16; ++i)
+        {
+            uint8_t* t = &texels[(layer * 16 + i) * 4];
+            t[0] = layer == 0 ? 255 : 0;
+            t[1] = layer == 1 ? 255 : 0;
+            t[2] = layer == 2 ? 255 : 0;
+            t[3] = 255;
+        }
+    }
+    Texture3D layers;
+    layers.pixels = texels;
+    layers.format = TexelFormat::RGBA8888;
+    layers.width = layers.height = 4;
+    layers.widthShift = layers.heightShift = 2;
+    layers.layers = 3;
+    layers.revision = NextRevision();
+
+    Cube cube = MakeCube();
+    Material3D material;
+    material.shader = &shader;
+    material.shaderArray = &layers;
+    const auto fb = Draw(*gpu.backend, cube.mesh, material, CornerView(0.3f), Deki::ColorFormat::ARGB8888, {});
+    int centre[3];
+    ReadPixel(fb, Deki::ColorFormat::ARGB8888, static_cast<size_t>(kSize / 2) * kSize + kSize / 2, centre);
+    EXPECT_EQ(centre[0], 0);
+    EXPECT_EQ(centre[1], 0);
+    EXPECT_EQ(centre[2], 255) << "the third layer";
+}
+
 TEST(GLBackend, AShaderSeesNoShadowWhereNoneIsCast)
 {
     REQUIRE_GPU(gpu);

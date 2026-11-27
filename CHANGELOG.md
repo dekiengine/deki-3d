@@ -11,6 +11,10 @@ alongside one that has them.
 ## Unreleased
 
 ### Added
+- **Arrays of images for a shader.** `Texture3D::layers` stacks images one
+  below the other; a material's `shaderArray` hands one to its shader, which
+  reads it as `uTextureArray`, an image by its number (`uTextures` bit 6):
+  one read of whichever of many, as deki-terrain's layers past the fourth.
 - **GPU time for the meshes.** With the render profiler on, the GPU
   backend times `3D shadows`, `3D meshes` and `3D readback` (deki-rendering's
   `GpuTimer`), shown in the editor's Render Profiler and a handheld's

@@ -313,7 +313,9 @@ float4 Shade(Fragment f)
 - More images: a material's `shaderTextures` (up to six, set by a
   `MeshSourceComponent` that makes them) are `uTexture1` to `uTexture6`, each
   with its own filter, mipmaps and wrapping, so a tiled photo repeats on its
-  own. `uTextures` says which are set, bit 0 for `uTexture1`.
+  own. `uTextures` says which are set, bit 0 for `uTexture1`. An array of images (`Texture3D::layers`, a
+  material's `shaderArray`) is `uTextureArray`, read by number with
+  `uTextureArray.Sample(uTextureArraySampler, float3(uv, number))`; bit 6.
 
 Each file compiles to two mesh programs: `mesh`, with no alpha test, for
 every material without one, and `mesh-cutout` for a material with

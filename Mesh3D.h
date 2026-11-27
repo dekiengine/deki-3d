@@ -154,6 +154,10 @@ struct Texture3D
     // Changes whenever the data behind the pointers does (NextRevision()), so
     // a GPU backend can keep its upload. 0: not tracked, uploaded each use.
     uint32_t revision = 0;
+    // More than 1: an array of this many images, `height` each, one below
+    // the other in `pixels`, which a shader reads by its number (a material's
+    // shaderArray). Uncompressed, and with a revision.
+    uint16_t layers = 1;
 
     bool Valid() const { return pixels != nullptr && width > 0 && height > 0; }
 };
@@ -211,6 +215,10 @@ struct Material3D
     // GPU only: the software rasteriser reads `texture` alone.
     static constexpr int kShaderTextures = 6;
     const Texture3D* shaderTextures[kShaderTextures] = {};
+    // An array of images (Texture3D::layers) for `shader`, which reads it as
+    // uTextureArray, an image by its number: as many as it needs for one
+    // read of whichever. uTextures' bit 6 says it is set. The GPU only.
+    const Texture3D* shaderArray = nullptr;
 };
 
 /// A range of the index buffer drawn with one material, like one draw call.
