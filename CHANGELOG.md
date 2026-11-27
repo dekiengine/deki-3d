@@ -11,6 +11,9 @@ alongside one that has them.
 ## Unreleased
 
 ### Added
+- **Profiling scopes** on the mesh pass's stages (start, lights, shadows,
+  each mesh, impostors, the end of the frame): the editor Profiler's Timeline
+  shows them, and the GPU lane beside them.
 - **Backdrops.** A `MeshSourceComponent` whose `IsBackdrop()` says so, as
   deki-sky's Sky does, is drawn after the other meshes of its batch, so a
   GPU skips its pixels they hide, and it casts no shadows.

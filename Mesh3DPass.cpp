@@ -21,6 +21,7 @@
 #include <deki/LogSystem.h>
 #include <deki/Object.h>
 #include <deki/Scene.h>
+#include <deki/profiling/Profiler.h>
 
 #include <algorithm>
 #include <cmath>
@@ -193,6 +194,7 @@ Mesh3DBackend* Mesh3DPass::Gpu()
 
 void Mesh3DPass::BeginFrame(DekiRendering::RenderContext& ctx)
 {
+    DEKI_PROFILE_SCOPE_C("rendering", "3D begin frame");
     m_Active = false;
     m_Started = false;
     m_Pending = false;
@@ -215,6 +217,7 @@ void Mesh3DPass::BeginFrame(DekiRendering::RenderContext& ctx)
 /// the renderer's camera may not be one (in the editor the viewport owns it).
 void Mesh3DPass::Start(const Deki::Object* sceneObject)
 {
+    DEKI_PROFILE_SCOPE_C("rendering", "3D start");
     m_Started = true;
     m_Active = false;
 
@@ -335,6 +338,7 @@ void Mesh3DPass::Start(const Deki::Object* sceneObject)
 
 void Mesh3DPass::PlanShadows(const Deki::Object* sceneObject)
 {
+    DEKI_PROFILE_SCOPE_C("rendering", "3D plan shadows");
     m_Config.shadowCount = 0;
     m_Casters.clear();
     if (m_ShadowLights.empty())
@@ -409,6 +413,7 @@ void Mesh3DPass::PlanShadows(const Deki::Object* sceneObject)
 
 void Mesh3DPass::DrawShadows()
 {
+    DEKI_PROFILE_SCOPE_C("rendering", "3D shadows");
     if (m_Config.shadowCount == 0)
     {
         return;
@@ -450,6 +455,7 @@ void Mesh3DPass::DrawShadows()
 
 void Mesh3DPass::GatherLights(const Deki::Object* sceneObject)
 {
+    DEKI_PROFILE_SCOPE_C("rendering", "3D lights");
     m_Config.ambient = Deki::Vector3(0.0f, 0.0f, 0.0f);
     m_Config.lightCount = 0;
     m_ShadowLights.clear();
@@ -625,6 +631,7 @@ void Mesh3DPass::PreExecute(Deki::Object* obj, DekiRendering::RenderContext& ctx
 
 void Mesh3DPass::Execute(Deki::Object* obj, DekiRendering::RenderContext& ctx)
 {
+    DEKI_PROFILE_SCOPE_C("rendering", "3D mesh");
     (void)ctx;
     if (!m_Started && obj)
     {
@@ -782,6 +789,7 @@ void Mesh3DPass::Execute(Deki::Object* obj, DekiRendering::RenderContext& ctx)
 void Mesh3DPass::DrawImpostor(const Deki::Object* obj, const ImpostorAsset& pictures, const Deki::Mat4& model,
                               const Deki::Mat4& rotation, ShadingModel shading, float shows)
 {
+    DEKI_PROFILE_SCOPE_C("rendering", "3D impostor");
     const ImpostorShape& shape = pictures.Shape();
 
     // The eye in the object's own space: its line of sight picks the picture.
@@ -1000,6 +1008,7 @@ void Mesh3DPass::BuildMaterials(const MeshComponent& mesh, ShadingModel shading)
 
 void Mesh3DPass::EndFrame(DekiRendering::RenderContext& ctx)
 {
+    DEKI_PROFILE_SCOPE_C("rendering", "3D end frame");
     (void)ctx;
     if (!m_Active)
     {
