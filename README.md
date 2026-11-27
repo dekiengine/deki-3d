@@ -326,6 +326,13 @@ costs on a Mali, cycle by cycle and register by register, and says "Modifies
 coverage" and "late ZS update" for a program that keeps the GPU from skipping
 hidden pixels.
 
+The GPU makes each program for the material it draws: the shading model,
+whether the mesh has normals and the texture's kind (`uShading`,
+`uHasNormals`, `uTexMode`) go into its text as numbers, the first time a
+material with those values draws, so the code for the others is left out. A
+shader reads them as before. On the Mali-G31 that took a quarter off the
+Terrain package's ground.
+
 The editor compiles the file to GLSL for each device that draws it
 (deki-rendering's README, "Shaders"); one that does not compile is an error
 there, at the file's line. A build for a board without a GPU stops if a scene

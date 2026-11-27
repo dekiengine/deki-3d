@@ -62,6 +62,13 @@ alongside one that has them.
   impostor's picture comes in this way.
 
 ### Changed
+- **Each material draws with a program made for it.** The shading model,
+  whether the mesh has normals and the texture's kind are written into the
+  program as numbers, the first time a material with those values draws, and
+  the GPU's compiler leaves out the code for the others. The Terrain
+  package's ground on an Anbernic RG40XX H (Mali-G31) takes a quarter less of
+  the GPU, 7.5 million cycles a frame down to 5.7. A variant that does not
+  build draws with the program for every material.
 - **Opaque meshes draw without the alpha test.** Every mesh program, the
   built-in one and each `.shader`'s, comes in two: `mesh` with no `discard`,
   for every material that does not alpha test, and `mesh-cutout` with it.

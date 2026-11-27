@@ -18,6 +18,7 @@
 #include <deki/Time.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <chrono>
 #include <cmath>
@@ -36,14 +37,66 @@ namespace
 // ---------------------------------------------------------------------------
 // Shaders. Written in HLSL (editor/MeshShaderUse.cpp) and compiled by the
 // editor to GLSL ES 3.00 and GLSL 3.30. The built-in program draws every
-// material without a shader of its own: the shading model, the texture kind
-// and the alpha test are uniforms, so a batch of them never switches
-// programs. It is that use with no hooks, generated into the .inl below; a
-// material with a .shader draws with the asset's "mesh" program, the same
-// stages with the file's hooks called.
+// material without a shader of its own. It is that use with no hooks,
+// generated into the .inl below; a material with a .shader draws with the
+// asset's "mesh" program, the same stages with the file's hooks called.
+//
+// The shading model, whether the mesh has normals and the texture's kind are
+// uniforms in the text, so one text serves every material. Each program is
+// made for the values a material has, written into its text (FixUniform),
+// so the GPU's compiler leaves out the code for the others: the branches it
+// would otherwise carry cost registers and time, a quarter of the Terrain
+// package's ground on a Mali-G31.
 // ---------------------------------------------------------------------------
 
 #include "GLMesh3DBuiltinShader.inl"
+
+/// `text` with every read of uniform `name` replaced by `value`. The
+/// compiler keeps the uniforms in one struct, `u` (deki-editor's
+/// ShaderCompiler.h), so a read is "u.<name>"; the struct still declares it.
+void FixUniform(std::string& text, const char* name, int value)
+{
+    const std::string read = std::string("u.") + name;
+    const std::string number = "(" + std::to_string(value) + ")";
+    const auto partOfName = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+    size_t at = 0;
+    while ((at = text.find(read, at)) != std::string::npos)
+    {
+        const size_t end = at + read.size();
+        const bool whole = (end == text.size() || !partOfName(text[end])) &&
+                           (at == 0 || (!partOfName(text[at - 1]) && text[at - 1] != '.'));
+        if (whole)
+        {
+            text.replace(at, read.size(), number);
+            at += number.size();
+        }
+        else
+        {
+            at = end;
+        }
+    }
+}
+
+/// The texture mode the shaders read (uTexMode): 0 none, 1 its colour, 2 its
+/// coverage alone, 3 and 4 an impostor's pictures lit from the surface image
+/// to their right or below.
+int TexModeOf(const Material3D& material)
+{
+    const Texture3D* tex = material.texture;
+    if (!tex || !tex->Valid())
+    {
+        return 0;
+    }
+    if (!tex->palette && tex->format == TexelFormat::ALPHA8)
+    {
+        return 2;
+    }
+    if (material.pictures && tex->surface != SurfaceLayer::None)
+    {
+        return tex->surface == SurfaceLayer::Right ? 3 : 4;
+    }
+    return 1;
+}
 
 enum Attribute : GLuint
 {
@@ -167,6 +220,10 @@ public:
         m_GL.DeleteVertexArrays(1, &m_VertexArray);
         m_GL.DeleteProgram(m_Builtin.id);
         m_GL.DeleteProgram(m_BuiltinCutout.id);
+        for (auto& entry : m_BuiltinVariants)
+        {
+            m_GL.DeleteProgram(entry.second.id);
+        }
         for (auto& entry : m_Custom)
         {
             m_GL.DeleteProgram(entry.second.id);
@@ -198,24 +255,47 @@ public:
         bool readsTime = false;
     };
 
-    /// The program that draws `shader`: its own, compiled the first time,
-    /// or the built-in one for none, or for one that does not compile. With
-    /// `cutout` the version with the alpha test (MeshShaderUse.h), for a
-    /// material that has one; without, the one with no discard at all.
-    const Program& ProgramFor(const DekiRendering::ShaderAsset* shader, bool cutout)
+    /// What a program is made for: the values a material fixes, written
+    /// into its text (FixUniform).
+    struct Variant
     {
-        const Program& builtin = cutout ? m_BuiltinCutout : m_Builtin;
-        if (!shader)
+        bool cutout = false;  // the alpha test (MeshShaderUse.h): the version with the discard
+        uint8_t shading = 0;  // ShadingModel
+        bool hasNormals = false;
+        uint8_t texMode = 0;  // TexModeOf
+
+        uint32_t Key() const
         {
-            return builtin;
+            return (cutout ? 1u : 0u) | static_cast<uint32_t>(shading & 3u) << 1 | (hasNormals ? 1u : 0u) << 3 |
+                   static_cast<uint32_t>(texMode & 7u) << 4;
         }
-        const uint64_t key = static_cast<uint64_t>(shader->Revision()) << 1 | (cutout ? 1u : 0u);
-        auto [it, fresh] = m_Custom.try_emplace(key);
+    };
+
+    /// The program that draws `shader` for `variant`: its own, compiled the
+    /// first time, or the built-in one for none, or for one that does not
+    /// compile. A variant that does not build either draws with the
+    /// built-in program as it was made for every material.
+    const Program& ProgramFor(const DekiRendering::ShaderAsset* shader, const Variant& variant)
+    {
+        if (shader)
+        {
+            const uint64_t key = static_cast<uint64_t>(shader->Revision()) << 8 | variant.Key();
+            auto [it, fresh] = m_Custom.try_emplace(key);
+            if (fresh)
+            {
+                it->second = Link(shader, variant.cutout, &variant);  // id 0 when it failed: said once
+            }
+            if (it->second.id)
+            {
+                return it->second;
+            }
+        }
+        auto [it, fresh] = m_BuiltinVariants.try_emplace(variant.Key());
         if (fresh)
         {
-            it->second = Link(shader, cutout);  // id 0 when it failed: said once, then built-in
+            it->second = Link(nullptr, variant.cutout, &variant);
         }
-        return it->second.id ? it->second : builtin;
+        return it->second.id ? it->second : (variant.cutout ? m_BuiltinCutout : m_Builtin);
     }
 
     /// Everything a batch needs bound, once per batch.
@@ -440,8 +520,8 @@ private:
 
     bool Build()
     {
-        m_Builtin = Link(nullptr, false);
-        m_BuiltinCutout = Link(nullptr, true);
+        m_Builtin = Link(nullptr, false, nullptr);
+        m_BuiltinCutout = Link(nullptr, true, nullptr);
         if (!m_Builtin.id || !m_BuiltinCutout.id)
         {
             return false;
@@ -459,9 +539,10 @@ private:
     }
 
     /// The built-in program for `shader` null, otherwise the shader's "mesh"
-    /// program, or with `cutout` its "mesh-cutout" one. Id 0, with the reason
-    /// logged, when it does not build.
-    Program Link(const DekiRendering::ShaderAsset* shader, bool cutout)
+    /// program, or with `cutout` its "mesh-cutout" one; made for `variant`,
+    /// or with null for every material. Id 0, with the reason logged, when
+    /// it does not build.
+    Program Link(const DekiRendering::ShaderAsset* shader, bool cutout, const Variant* variant)
     {
         const bool es = m_Context->IsES();
         std::string vertex = es ? kBuiltinMeshVertexES : kBuiltinMeshVertexGL;
@@ -484,6 +565,16 @@ private:
             }
             vertex = source->vertex;
             fragment = source->fragment;
+        }
+
+        if (variant)
+        {
+            for (std::string* text : { &vertex, &fragment })
+            {
+                FixUniform(*text, "uShading", variant->shading);
+                FixUniform(*text, "uHasNormals", variant->hasNormals ? 1 : 0);
+                FixUniform(*text, "uTexMode", variant->texMode);
+            }
         }
 
         const char* what = shader ? "a mesh's shader" : "the built-in mesh shader";
@@ -659,10 +750,14 @@ private:
 
     std::shared_ptr<GLContext> m_Context;
     const GL& m_GL;
+    // For every material, without and with the alpha test: what a variant
+    // falls back to.
     Program m_Builtin;
     Program m_BuiltinCutout;
-    // By shader revision and version (twice the revision, plus 1 for the
-    // cutout); one that did not build keeps id 0.
+    // By Variant::Key; one that did not build keeps id 0.
+    std::unordered_map<uint32_t, Program> m_BuiltinVariants;
+    // By shader revision and variant (the revision shifted past the key);
+    // one that did not build keeps id 0.
     std::unordered_map<uint64_t, Program> m_Custom;
     GLuint m_VertexArray = 0;
     GLuint m_ScratchBuffers[2] = { 0, 0 };
@@ -829,7 +924,12 @@ void GLMesh3DBackend::DrawShadowCaster(int slot, const Mesh3D& mesh, const Mater
             (materials && sub.materialIndex < materialCount) ? materials[sub.materialIndex] : Material3D{};
         // The mesh's own program, so its shader moves the vertices as when
         // it is drawn; unlit, which samples no shadow map.
-        const GLDevice::Program& program = m_Device.ProgramFor(material.shader, material.alphaTest);
+        GLDevice::Variant variant;
+        variant.cutout = material.alphaTest;
+        variant.shading = static_cast<uint8_t>(ShadingModel::Unlit);
+        variant.hasNormals = mesh.layout.HasNormals();
+        variant.texMode = material.alphaTest ? static_cast<uint8_t>(std::min(TexModeOf(material), 2)) : 0;
+        const GLDevice::Program& program = m_Device.ProgramFor(material.shader, variant);
         const GLDevice::Uniforms& u = program.u;
         gl.UseProgram(program.id);
         gl.UniformMatrix4fv(u.mvp, 1, gl::kTrue, &mvp.m[0][0]);
@@ -1135,7 +1235,12 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
 
         // The material's program: its shader's, or the built-in one. A switch
         // sets the batch's uniforms on it, and the mesh's once per mesh.
-        const GLDevice::Program& program = m_Device.ProgramFor(material.shader, material.alphaTest);
+        GLDevice::Variant variant;
+        variant.cutout = material.alphaTest;
+        variant.shading = static_cast<uint8_t>(material.shading);
+        variant.hasNormals = m_HasNormals;
+        variant.texMode = static_cast<uint8_t>(TexModeOf(material));
+        const GLDevice::Program& program = m_Device.ProgramFor(material.shader, variant);
         const GLDevice::Uniforms& u = program.u;
         if (m_Program != &program)
         {
