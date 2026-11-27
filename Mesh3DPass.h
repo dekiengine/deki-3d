@@ -63,6 +63,8 @@ private:
     void Flush();
     /// Ends the batch, telling a GPU drawing the 2D what it wrote.
     void EndBatch();
+    /// Draws the batch's backdrops, held back until its other meshes drew.
+    void DrawBackdrops();
     /// Works out the projection, once per frame, when the first object arrives.
     void Start(const Deki::Object* sceneObject);
     /// The scene's Lights into m_Config, in world space.
@@ -130,6 +132,17 @@ private:
         Deki::Mat4 model;
     };
     std::vector<Caster> m_Casters;
+    // The batch's backdrops (MeshSourceComponent::IsBackdrop), drawn when it
+    // ends. Kept across frames so their storage is reused; m_BackdropCount
+    // are this batch's.
+    struct Backdrop
+    {
+        const Mesh3D* geometry;
+        std::vector<Material3D> materials;
+        Deki::Mat4 mvp, normalMatrix, model;
+    };
+    std::vector<Backdrop> m_Backdrops;
+    size_t m_BackdropCount = 0;
 };
 
 }  // namespace Deki3D

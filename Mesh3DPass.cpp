@@ -196,6 +196,7 @@ void Mesh3DPass::BeginFrame(DekiRendering::RenderContext& ctx)
     m_Active = false;
     m_Started = false;
     m_Pending = false;
+    m_BackdropCount = 0;
 
     if (!ctx.camera || !ctx.buffer || ctx.width <= 0 || ctx.height <= 0)
     {
@@ -346,7 +347,7 @@ void Mesh3DPass::PlanShadows(const Deki::Object* sceneObject)
     auto take = [&](const Deki::Object* obj)
     {
         const MeshComponent* mesh = obj->GetComponent<MeshComponent>();
-        const Mesh3D* geometry = mesh && mesh->castShadows ? mesh->Resolve() : nullptr;
+        const Mesh3D* geometry = mesh && mesh->castShadows && !mesh->IsBackdrop() ? mesh->Resolve() : nullptr;
         if (!geometry)
         {
             return;
@@ -567,8 +568,21 @@ void Mesh3DPass::GatherLights(const Deki::Object* sceneObject)
 #endif
 }
 
+void Mesh3DPass::DrawBackdrops()
+{
+    for (size_t i = 0; i < m_BackdropCount; ++i)
+    {
+        const Backdrop& backdrop = m_Backdrops[i];
+        m_Backend->DrawMesh(*backdrop.geometry, backdrop.materials.data(),
+                            static_cast<uint16_t>(backdrop.materials.size()), backdrop.mvp, backdrop.normalMatrix,
+                            backdrop.model);
+    }
+    m_BackdropCount = 0;
+}
+
 void Mesh3DPass::EndBatch()
 {
+    DrawBackdrops();
     m_Backend->EndFrame();
     // Where the 2D is drawn on the GPU, what the batch wrote into the buffer
     // goes over the 2D before it and under the 2D after.
@@ -733,6 +747,22 @@ void Mesh3DPass::Execute(Deki::Object* obj, DekiRendering::RenderContext& ctx)
         }
     }
 
+    // A backdrop waits for the batch's other meshes, which hide parts of it.
+    if (drawsMesh && mesh->IsBackdrop())
+    {
+        if (m_BackdropCount == m_Backdrops.size())
+        {
+            m_Backdrops.emplace_back();
+        }
+        Backdrop& backdrop = m_Backdrops[m_BackdropCount++];
+        backdrop.geometry = geometry;
+        backdrop.materials.assign(m_Materials.begin(), m_Materials.end());
+        backdrop.mvp = Mul(m_ViewProjection, model);
+        backdrop.normalMatrix = normalMatrix;
+        backdrop.model = model;
+        m_Pending = true;
+        return;
+    }
     // The mesh first: a picture coming in is laid over it.
     if (drawsMesh)
     {

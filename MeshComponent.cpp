@@ -209,6 +209,13 @@ const Deki3D::Material3D* MeshComponent::SourceMaterials(uint16_t& outCount) con
     return source ? const_cast<MeshSourceComponent*>(source)->ProvideMaterials(outCount) : nullptr;
 }
 
+bool MeshComponent::IsBackdrop() const
+{
+    const Deki::Object* owner = GetOwner();
+    const MeshSourceComponent* source = owner ? owner->GetComponent<MeshSourceComponent>() : nullptr;
+    return source && source->IsBackdrop();
+}
+
 const Deki3D::MeshAsset* MeshComponent::Asset() const
 {
     if (!mesh.HasGuid())

@@ -99,6 +99,10 @@ public:
     /// provides, and how many; null when the object has no source.
     const Deki3D::Material3D* SourceMaterials(uint16_t& outCount) const;
 
+    /// Whether a MeshSourceComponent on the same object makes a backdrop
+    /// (MeshSourceComponent::IsBackdrop).
+    bool IsBackdrop() const;
+
     /// Returns false, so the 2D path draws nothing: Mesh3DPass rasterises the
     /// mesh instead. The component derives from RendererComponent because that
     /// puts it in the renderer's sort, next to the sprites.

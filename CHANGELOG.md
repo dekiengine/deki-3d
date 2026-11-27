@@ -11,6 +11,9 @@ alongside one that has them.
 ## Unreleased
 
 ### Added
+- **Backdrops.** A `MeshSourceComponent` whose `IsBackdrop()` says so, as
+  deki-sky's Sky does, is drawn after the other meshes of its batch, so a
+  GPU skips its pixels they hide, and it casts no shadows.
 - **Arrays of images for a shader.** `Texture3D::layers` stacks images one
   below the other; a material's `shaderArray` hands one to its shader, which
   reads it as `uTextureArray`, an image by its number (`uTextures` bit 6):

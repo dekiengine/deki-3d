@@ -70,6 +70,11 @@ public:
     /// The materials the mesh's submeshes index, and how many. The
     /// MeshComponent's tint, shading and shader go on top of them.
     virtual const Material3D* ProvideMaterials(uint16_t& outCount) = 0;
+
+    /// Whether the mesh is a backdrop, as a sky is: behind everything else.
+    /// A backdrop is drawn after the other meshes of its batch, so a GPU
+    /// skips its pixels that they hide, and it casts no shadows.
+    virtual bool IsBackdrop() const { return false; }
 };
 
 }  // namespace Deki3D
