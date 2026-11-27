@@ -588,6 +588,59 @@ TEST(GLBackend, TheProfilerSeesWhatTheGpuSpentOnEachStage)
     Profiler::Enable(nullptr);
 }
 
+// A timeline alone, the rest of the profiler off: each stage where it ran,
+// on the CPU's steady clock, inside the time the frames took.
+TEST(GLBackend, ATimelineSeesWhenTheGpuRanEachStage)
+{
+    REQUIRE_GPU(gpu);
+    namespace Profiler = DekiRendering::RenderProfiler;
+    if (!DekiGL::SharedContext()->Timer().Supported() || DekiGL::SharedContext()->IsES())
+    {
+        GTEST_SKIP() << "this GPU cannot tell the time";
+    }
+    const auto steadyUs = []()
+    {
+        return static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch())
+                .count());
+    };
+    Cube cube = MakeCube();
+    Material3D material;
+    const View view = CornerView(0.3f);
+
+    Profiler::WantGpuSpans(true);
+    const uint64_t before = steadyUs();
+    for (int frame = 0; frame < 6; ++frame)
+    {
+        Draw(*gpu.backend, cube.mesh, material, view, Deki::ColorFormat::ARGB8888, {});
+    }
+    const uint64_t after = steadyUs();
+    const std::vector<Profiler::GpuSpan> spans = Profiler::TakeGpuSpans();
+    Profiler::WantGpuSpans(false);
+
+    ASSERT_FALSE(spans.empty());
+    bool readback = false;
+    for (size_t i = 0; i < spans.size(); ++i)
+    {
+        const Profiler::GpuSpan& s = spans[i];
+        EXPECT_LE(s.startUs, s.endUs);
+        // The clocks are matched to within a millisecond or so.
+        EXPECT_GE(s.startUs + 2000, before) << s.name;
+        EXPECT_LE(s.endUs, after + 2000) << s.name;
+        if (i > 0)
+        {
+            EXPECT_GE(s.startUs + 50, spans[i - 1].startUs) << "in the order they ran";
+        }
+        readback = readback || std::string(s.name) == "3D readback";
+    }
+    EXPECT_TRUE(readback);
+    uint32_t frames = 0;
+    EXPECT_TRUE(Profiler::TakeGpu(frames).empty()) << "the rest of the profiler stays off";
+
+    Draw(*gpu.backend, cube.mesh, material, view, Deki::ColorFormat::ARGB8888, {});
+    EXPECT_TRUE(Profiler::TakeGpuSpans().empty()) << "nothing kept once unwanted";
+}
+
 namespace
 {
 
