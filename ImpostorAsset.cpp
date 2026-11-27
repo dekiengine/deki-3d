@@ -6,6 +6,7 @@
 #include <deki/providers/FileSystem.h>
 #include <deki/providers/IFileSystem.h>
 
+#include <algorithm>
 #include <cstring>
 
 namespace Deki3D
@@ -31,7 +32,7 @@ int ShiftOf(uint32_t value)
 /// The formats pictures are read in: RGBA8888 so far.
 bool Reads(TexelFormat format)
 {
-    return format == TexelFormat::RGBA8888;
+    return format == TexelFormat::RGBA8888 || format == TexelFormat::ETC2_RGBA8;
 }
 
 }  // namespace
@@ -105,7 +106,17 @@ bool ImpostorAsset::Adopt(const ImpostorFileHeader& header)
     {
         return Fail("pictures of a size or format that cannot be drawn");
     }
-    const uint64_t bytes = static_cast<uint64_t>(width) * height * static_cast<uint64_t>(TexelBytes(format));
+    // An ETC2 file holds its mipmap levels in the header's first spare byte
+    // (0 as 1, as every file before had).
+    const int levels = IsCompressed(format) ? std::max(1, static_cast<int>(header.padding[0])) : 1;
+    uint64_t bytes = 0;
+    for (int l = 0; l < levels; ++l)
+    {
+        const int w = std::max(1, static_cast<int>(width) >> l);
+        const int h = std::max(1, static_cast<int>(height) >> l);
+        bytes += IsCompressed(format) ? CompressedLevelBytes(format, w, h)
+                                      : static_cast<uint64_t>(w) * h * static_cast<uint64_t>(TexelBytes(format));
+    }
     if (header.pixelBytes != bytes || !(header.radius > 0.0f) || !(header.halfHeight > 0.0f))
     {
         return Fail("a header that does not agree with itself");
@@ -126,6 +137,7 @@ bool ImpostorAsset::Adopt(const ImpostorFileHeader& header)
     m_Pictures = Texture3D{};
     m_Pictures.pixels = m_Pixels.Data();
     m_Pictures.format = format;
+    m_Pictures.mipLevels = static_cast<uint8_t>(levels);
     m_Pictures.width = static_cast<uint16_t>(width);
     m_Pictures.height = static_cast<uint16_t>(height);
     m_Pictures.widthShift = static_cast<uint8_t>(widthShift);

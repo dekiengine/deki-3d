@@ -11,7 +11,11 @@
 #include "ImpostorBaker.h"
 #include "../ImpostorComponent.h"
 #include "../MeshComponent.h"
+#include "../ImpostorAsset.h"
 #include "../Raster3D.h"
+
+#include "deki-rendering/Etc2.h"
+#include "deki-rendering/editor/Etc2Encoder.h"
 
 #include <deki-editor/AssetDatabase.h>
 #include <deki-editor/AssetPipeline.h>
@@ -23,6 +27,7 @@
 #include <deki-editor/EditorExtension.h>
 #include <deki-editor/EditorRegistry.h>
 #include <deki-editor/EditorUI.h>
+#include <deki-editor/build/PlatformConfig.h>
 #include <deki-editor/Localization.h>
 #include <deki/LogSystem.h>
 #include <deki/assets/AssetManager.h>
@@ -33,8 +38,10 @@
 #include <cctype>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -542,6 +549,94 @@ private:
 
 REGISTER_EDITOR(ImpostorCustomEditor)
 
+/// An impostor the way a target stores it: for one with OpenGL its pictures
+/// compressed to ETC2 (a quarter the size of RGBA8888 and read as fast by its
+/// GPU, deki-rendering's Etc2.h), as they are for any other. Pictures are
+/// drawn without mipmaps, so the one level is enough.
+bool EncodeImpostorForTarget(const AssetExportContext& ctx)
+{
+    std::ifstream in(ctx.absolutePath, std::ios::binary);
+    std::vector<uint8_t> file((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    Deki3D::ImpostorFileHeader header{};
+    const bool parsed = file.size() >= sizeof(header);
+    if (parsed)
+    {
+        std::memcpy(&header, file.data(), sizeof(header));
+    }
+    const PlatformConfig* platform =
+        ctx.target.platformId.empty() ? nullptr : PlatformRegistry::Instance().GetPlatform(ctx.target.platformId);
+    const bool gpu = platform && platform->Capabilities().count("opengl") != 0;
+    const bool rgba = parsed && static_cast<Deki3D::TexelFormat>(header.format) == Deki3D::TexelFormat::RGBA8888;
+    const uint32_t width = parsed ? static_cast<uint32_t>(header.frames) * header.frameWidth *
+                                        (header.surface == static_cast<uint8_t>(Deki3D::SurfaceLayer::Right) ? 2u : 1u)
+                                  : 0;
+    const uint32_t height = parsed ? static_cast<uint32_t>(header.frames) * header.frameHeight *
+                                         (header.surface == static_cast<uint8_t>(Deki3D::SurfaceLayer::Below) ? 2u : 1u)
+                                   : 0;
+    const bool whole = parsed && header.pixelBytes == static_cast<uint64_t>(width) * height * 4 &&
+                       file.size() >= sizeof(header) + header.pixelBytes;
+
+    std::ofstream out(ctx.outPath, std::ios::binary | std::ios::trunc);
+    if (!gpu || !rgba || !whole)
+    {
+        // As it is: for a target without a GPU, and for a file this does not
+        // know how to compress (the loader says what is wrong with it).
+        out.write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
+    }
+    else
+    {
+        std::vector<uint8_t> blocks(DekiRendering::Etc2ImageBytes(DekiRendering::Etc2Format::RGBA8,
+                                                                  static_cast<int>(width), static_cast<int>(height)));
+        // The pictures weighed as the eye sees colour; the surface beside them
+        // is normals and depth, every channel counting the same. Each half is
+        // whole blocks (its sides are powers of two of at least 4), encoded
+        // on its own and laid back where it was.
+        const uint8_t* pixels = file.data() + sizeof(header);
+        const bool right = header.surface == static_cast<uint8_t>(Deki3D::SurfaceLayer::Right);
+        const int halfW = static_cast<int>(right ? width / 2 : width);
+        const int halfH = static_cast<int>(right ? height : height / 2);
+        const size_t halfBlocks = DekiRendering::Etc2ImageBytes(DekiRendering::Etc2Format::RGBA8, halfW, halfH);
+        std::vector<uint8_t> half(static_cast<size_t>(halfW) * halfH * 4);
+        std::vector<uint8_t> encoded[2] = { std::vector<uint8_t>(halfBlocks), std::vector<uint8_t>(halfBlocks) };
+        for (int side = 0; side < 2; ++side)
+        {
+            for (int y = 0; y < halfH; ++y)
+            {
+                const int sx = right && side == 1 ? halfW : 0;
+                const int sy = !right && side == 1 ? halfH + y : y;
+                std::memcpy(half.data() + static_cast<size_t>(y) * halfW * 4,
+                            pixels + (static_cast<size_t>(sy) * width + sx) * 4, static_cast<size_t>(halfW) * 4);
+            }
+            DekiRendering::EncodeEtc2Image(
+                DekiRendering::Etc2Format::RGBA8, half.data(), halfW, halfH, encoded[side].data(),
+                side == 0 ? DekiRendering::Etc2Weights::Eye : DekiRendering::Etc2Weights::Even);
+        }
+        const size_t rowBytes = static_cast<size_t>(halfW / 4) * 16;
+        for (int by = 0; by < halfH / 4; ++by)
+        {
+            for (int side = 0; side < 2; ++side)
+            {
+                // Beside: each row of blocks is the pictures' then the surface's.
+                // Below: all the pictures' rows, then all the surface's.
+                const size_t to = right ? (static_cast<size_t>(by) * 2 + side) * rowBytes
+                                        : (static_cast<size_t>(side) * (halfH / 4) + by) * rowBytes;
+                std::memcpy(blocks.data() + to, encoded[side].data() + static_cast<size_t>(by) * rowBytes, rowBytes);
+            }
+        }
+        header.format = static_cast<uint8_t>(Deki3D::TexelFormat::ETC2_RGBA8);
+        header.padding[0] = 1;  // mipmap levels
+        header.pixelBytes = static_cast<uint32_t>(blocks.size());
+        out.write(reinterpret_cast<const char*>(&header), sizeof(header));
+        out.write(reinterpret_cast<const char*>(blocks.data()), static_cast<std::streamsize>(blocks.size()));
+    }
+    if (!out)
+    {
+        *ctx.error = ctx.relativePath + ": could not be written for " + ctx.target.platformId;
+        return false;
+    }
+    return true;
+}
+
 // A static initialiser, as the model types' is (Deki3DAssetTypes.cpp).
 struct ImpostorAssetRegistrar
 {
@@ -553,6 +648,7 @@ struct ImpostorAssetRegistrar
         AssetPipeline::OnStarted(
             [](AssetPipeline* pipeline)
             {
+                pipeline->RegisterExportEncoder(".impostor", EncodeImpostorForTarget);
                 pipeline->RegisterCacheHandler(
                     ".impostor",
                     [](const AssetCacheContext& ctx)

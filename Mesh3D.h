@@ -78,7 +78,26 @@ enum class TexelFormat : uint8_t
     RGB565 = 2,    // 2 bytes, little-endian 565
     RGB565A8 = 3,  // 3 bytes: 565 lo, 565 hi, A
     ALPHA8 = 4,    // 1 byte of coverage; the colour is the material tint
+    // Compressed (deki-rendering's Etc2.h), for a GPU: 4x4 blocks of 8 bytes,
+    // or 16 with EAC alpha. The software rasteriser cannot read them; a GPU
+    // that cannot either gets them unpacked when they are uploaded.
+    ETC2_RGB8 = 5,
+    ETC2_RGBA8 = 6,
 };
+
+/// Whether `format` is in blocks rather than texels.
+inline bool IsCompressed(TexelFormat format)
+{
+    return format == TexelFormat::ETC2_RGB8 || format == TexelFormat::ETC2_RGBA8;
+}
+
+/// Bytes one mipmap level of a compressed `format` takes, `width` by `height`
+/// texels: whole 4x4 blocks.
+inline size_t CompressedLevelBytes(TexelFormat format, int width, int height)
+{
+    const size_t blocks = static_cast<size_t>((width + 3) / 4) * static_cast<size_t>((height + 3) / 4);
+    return blocks * (format == TexelFormat::ETC2_RGBA8 ? 16 : 8);
+}
 
 /// Bytes one texel of `format` takes.
 inline int TexelBytes(TexelFormat format)
@@ -90,6 +109,8 @@ inline int TexelBytes(TexelFormat format)
         case TexelFormat::RGB565: return 2;
         case TexelFormat::RGB565A8: return 3;
         case TexelFormat::ALPHA8: return 1;
+        case TexelFormat::ETC2_RGB8:
+        case TexelFormat::ETC2_RGBA8: return 0;  // in blocks: CompressedLevelBytes
     }
     return 2;
 }
@@ -126,6 +147,10 @@ struct Texture3D
     // it, as the mesh the pictures are of is lit; the software rasteriser
     // draws the first image alone. `width` and `height` are of both.
     SurfaceLayer surface = SurfaceLayer::None;
+    // A compressed texture's mipmap levels, back to back in `pixels`, each half
+    // the size of the one before (at least 1). 1: the image alone; the GPU
+    // cannot make mipmaps of a compressed one itself.
+    uint8_t mipLevels = 1;
     // Changes whenever the data behind the pointers does (NextRevision()), so
     // a GPU backend can keep its upload. 0: not tracked, uploaded each use.
     uint32_t revision = 0;

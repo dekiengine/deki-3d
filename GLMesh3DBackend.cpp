@@ -5,6 +5,7 @@
 
 #include "GLMesh3DBackend.h"
 
+#include "deki-rendering/Etc2.h"
 #include "deki-rendering/GLApi.h"
 #include "deki-rendering/GLPresenter.h"
 
@@ -58,6 +59,14 @@ std::vector<uint8_t> ToRGBA(const Texture3D& tex)
 {
     const size_t count = static_cast<size_t>(tex.width) * tex.height;
     std::vector<uint8_t> out(count * 4);
+    if (IsCompressed(tex.format))
+    {
+        // The first level, unpacked.
+        DekiRendering::DecodeEtc2Image(tex.format == TexelFormat::ETC2_RGBA8 ? DekiRendering::Etc2Format::RGBA8
+                                                                             : DekiRendering::Etc2Format::RGB8,
+                                       tex.pixels, tex.width, tex.height, out.data());
+        return out;
+    }
     const int texel = TexelBytes(tex.format);
     for (size_t i = 0; i < count; ++i)
     {
@@ -266,6 +275,11 @@ public:
             upload = fresh;
         }
         m_GL.BindTexture(gl::TEXTURE_2D, id);
+        if (upload && IsCompressed(tex.format))
+        {
+            UploadCompressed(tex);
+            return;
+        }
         if (upload)
         {
             const std::vector<uint8_t> rgba = ToRGBA(tex);
@@ -299,6 +313,72 @@ public:
             m_GL.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, static_cast<GLint>(gl::REPEAT));
             m_GL.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, static_cast<GLint>(gl::REPEAT));
         }
+    }
+
+    /// A compressed texture into the bound texture object: each of its levels
+    /// as it is where the GPU reads ETC2, else each unpacked to RGBA. Which it
+    /// is is found at the first one and kept.
+    void UploadCompressed(const Texture3D& tex)
+    {
+        constexpr GLenum kMaxLevel = 0x813D;  // GL_TEXTURE_MAX_LEVEL
+        const bool alpha = tex.format == TexelFormat::ETC2_RGBA8;
+        const DekiRendering::Etc2Format etc2 =
+            alpha ? DekiRendering::Etc2Format::RGBA8 : DekiRendering::Etc2Format::RGB8;
+        const int levels = std::max<int>(1, tex.mipLevels);
+        const uint8_t* level = tex.pixels;
+        for (int l = 0; l < levels; ++l)
+        {
+            const int w = std::max(1, tex.width >> l);
+            const int h = std::max(1, tex.height >> l);
+            const size_t bytes = CompressedLevelBytes(tex.format, w, h);
+            bool uploaded = false;
+            if (m_ReadsEtc2 != 0)
+            {
+                while (m_GL.GetError() != 0)
+                {
+                }
+                m_GL.CompressedTexImage2D(gl::TEXTURE_2D, l,
+                                          alpha ? gl::COMPRESSED_RGBA8_ETC2_EAC : gl::COMPRESSED_RGB8_ETC2, w, h, 0,
+                                          static_cast<GLsizei>(bytes), level);
+                uploaded = m_GL.GetError() == 0;
+                if (m_ReadsEtc2 < 0)
+                {
+                    m_ReadsEtc2 = uploaded ? 1 : 0;
+                    if (!uploaded)
+                    {
+                        DEKI_LOG_INFO("deki-3d: this GPU does not read ETC2; compressed textures are unpacked as they "
+                                      "are uploaded");
+                    }
+                }
+            }
+            if (!uploaded)
+            {
+                std::vector<uint8_t> rgba(static_cast<size_t>(w) * h * 4);
+                DekiRendering::DecodeEtc2Image(etc2, level, w, h, rgba.data());
+                m_GL.PixelStorei(gl::UNPACK_ALIGNMENT, 4);
+                m_GL.TexImage2D(gl::TEXTURE_2D, l, static_cast<GLint>(gl::RGBA8), w, h, 0, gl::RGBA, gl::UNSIGNED_BYTE,
+                                rgba.data());
+            }
+            level += bytes;
+        }
+        m_GL.TexParameteri(gl::TEXTURE_2D, kMaxLevel, levels - 1);
+        // The image's filter, from the levels it brought: a compressed texture
+        // has no others.
+        GLenum minFilter = gl::NEAREST;
+        GLenum magFilter = gl::NEAREST;
+        if (tex.filter == Deki::TextureFilter::Bilinear)
+        {
+            minFilter = magFilter = gl::LINEAR;
+        }
+        else if (tex.filter == Deki::TextureFilter::Trilinear)
+        {
+            minFilter = levels > 1 ? gl::LINEAR_MIPMAP_LINEAR : gl::LINEAR;
+            magFilter = gl::LINEAR;
+        }
+        m_GL.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, static_cast<GLint>(minFilter));
+        m_GL.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, static_cast<GLint>(magFilter));
+        m_GL.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, static_cast<GLint>(gl::REPEAT));
+        m_GL.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, static_cast<GLint>(gl::REPEAT));
     }
 
     /// Logs the first GL error seen, once, so a broken driver is visible
@@ -542,6 +622,8 @@ private:
     GLuint m_VertexArray = 0;
     GLuint m_ScratchBuffers[2] = { 0, 0 };
     GLuint m_ScratchTexture = 0;
+    // Whether this GPU reads ETC2: -1 until the first compressed texture, then 0 or 1.
+    int m_ReadsEtc2 = -1;
     std::unordered_map<uint32_t, MeshEntry> m_Meshes;
     std::unordered_map<uint32_t, TextureEntry> m_Textures;
     uint32_t m_Frame = 0;

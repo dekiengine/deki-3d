@@ -762,6 +762,21 @@ TexKind KindOfTexture(const Texture3D* tex)
         case TexelFormat::RGB888: return TexKind::RGB888;
         case TexelFormat::RGBA8888: return TexKind::RGBA8888;
         case TexelFormat::ALPHA8: return TexKind::ALPHA8;
+        case TexelFormat::ETC2_RGB8:
+        case TexelFormat::ETC2_RGBA8:
+        {
+            // Compressed for a GPU: a build for a board without one stores
+            // its textures uncompressed, so this is a GPU target drawing on
+            // the CPU.
+            static bool s_Told = false;
+            if (!s_Told)
+            {
+                s_Told = true;
+                DEKI_LOG_WARNING("deki-3d: a compressed (ETC2) texture is drawn by the software rasteriser, which "
+                                 "cannot read it; it draws untextured");
+            }
+            return TexKind::Flat;
+        }
     }
     return TexKind::Flat;
 }

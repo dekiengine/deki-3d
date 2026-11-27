@@ -8,6 +8,8 @@
 #include "../ImpostorFrames.h"
 #include "../Raster3D.h"
 #include "../editor/ImpostorBaker.h"
+#include "deki-rendering/Etc2.h"
+#include "deki-rendering/editor/Etc2Encoder.h"
 
 #include <cmath>
 #include <cstring>
@@ -326,6 +328,44 @@ TEST(Impostor, ItsFileReadsBackAsItWasWritten)
         ASSERT_EQ(std::memcmp(row, baked.pixels.data() + y * rowBytes, rowBytes), 0);
         ASSERT_EQ(std::memcmp(row + rowBytes, baked.surface.data() + y * rowBytes, rowBytes), 0);
     }
+}
+
+// A target with a GPU gets the pictures as ETC2 (ImpostorEditor's export):
+// the file reads back in that format, its blocks as they were written, one
+// level, and a file whose size does not match its blocks is refused.
+TEST(Impostor, ItsCompressedFileReadsBack)
+{
+    BakedImpostor baked;
+    ASSERT_TRUE(BakeBox(baked));
+    std::vector<uint8_t> file = EncodeImpostorFile(baked);
+    ImpostorFileHeader header{};
+    std::memcpy(&header, file.data(), sizeof(header));
+    const int width = baked.Width() * 2;  // tall pictures: the surface to their right
+    const int height = baked.Height();
+    std::vector<uint8_t> blocks(DekiRendering::Etc2ImageBytes(DekiRendering::Etc2Format::RGBA8, width, height));
+    DekiRendering::EncodeEtc2Image(DekiRendering::Etc2Format::RGBA8, file.data() + sizeof(header), width, height,
+                                   blocks.data());
+    header.format = static_cast<uint8_t>(TexelFormat::ETC2_RGBA8);
+    header.padding[0] = 1;
+    header.pixelBytes = static_cast<uint32_t>(blocks.size());
+    std::vector<uint8_t> compressed(sizeof(header) + blocks.size());
+    std::memcpy(compressed.data(), &header, sizeof(header));
+    std::memcpy(compressed.data() + sizeof(header), blocks.data(), blocks.size());
+
+    ImpostorAsset asset;
+    ASSERT_TRUE(asset.LoadFromMemory(compressed.data(), compressed.size()));
+    const Texture3D& pictures = asset.Pictures();
+    EXPECT_EQ(pictures.format, TexelFormat::ETC2_RGBA8);
+    EXPECT_EQ(pictures.mipLevels, 1);
+    EXPECT_EQ(pictures.width, width);
+    EXPECT_EQ(std::memcmp(pictures.pixels, blocks.data(), blocks.size()), 0);
+    EXPECT_EQ(blocks.size() * 4, static_cast<size_t>(width) * height * 4 / 1)  // a quarter of RGBA8888's bytes
+        << "16 bytes for 16 pixels";
+
+    ImpostorAsset wrong;
+    header.pixelBytes -= 16;
+    std::memcpy(compressed.data(), &header, sizeof(header));
+    EXPECT_FALSE(wrong.LoadFromMemory(compressed.data(), compressed.size() - 16));
 }
 
 TEST(Impostor, AFileThatIsNotOneIsRefused)
