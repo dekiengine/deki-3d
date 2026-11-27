@@ -358,10 +358,14 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
             colour = float4(texel.rgb, 1.0);
         }
     }
+#ifdef DEKI_ALPHA_TEST
+    // Only in "mesh-cutout": a discard anywhere in a program, taken or not,
+    // stops a tiled GPU from skipping the pixels its meshes hide.
     if (uAlphaTest != 0 && coverage < 0.5)
     {
         discard;
     }
+#endif
 
     // The face normal, from screen-space derivatives: they face the viewer,
     // and a back face's normal does not. Worked out only where it is used, a
@@ -432,11 +436,23 @@ DekiRendering::ShaderUse MeshShaderUse()
     return use;
 }
 
+DekiRendering::ShaderUse MeshCutoutShaderUse()
+{
+    DekiRendering::ShaderUse use = MeshShaderUse();
+    use.name = "mesh-cutout";
+    use.defines = { "DEKI_ALPHA_TEST" };
+    return use;
+}
+
 namespace
 {
 struct MeshShaderUseRegistrar
 {
-    MeshShaderUseRegistrar() { DekiRendering::RegisterShaderUse(MeshShaderUse()); }
+    MeshShaderUseRegistrar()
+    {
+        DekiRendering::RegisterShaderUse(MeshShaderUse());
+        DekiRendering::RegisterShaderUse(MeshCutoutShaderUse());
+    }
 };
 MeshShaderUseRegistrar s_MeshShaderUseRegistrar;
 }  // namespace

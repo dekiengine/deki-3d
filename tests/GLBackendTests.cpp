@@ -726,9 +726,16 @@ TEST(GLBackend, AShaderStartsFromTheShadingModel)
 TEST(GLBackend, TheBuiltInShaderIsWhatTheMeshUseCompilesTo)
 {
     DekiRendering::ShaderProgram program;
+    DekiRendering::ShaderProgram cutout;
     std::string errors;
     ASSERT_TRUE(DekiRendering::CompileShaderUse(Deki3D::MeshShaderUse(), "", "built-in", {}, program, errors))
         << errors;
+    ASSERT_TRUE(DekiRendering::CompileShaderUse(Deki3D::MeshCutoutShaderUse(), "", "built-in", {}, cutout, errors))
+        << errors;
+    // The alpha test only where it is wanted: a discard anywhere in a
+    // program keeps a tiled GPU from skipping hidden pixels.
+    EXPECT_EQ(program.es.fragment.find("discard"), std::string::npos);
+    EXPECT_NE(cutout.es.fragment.find("discard"), std::string::npos);
     auto literal = [](const char* name, const std::string& text)
     { return "const char* const " + std::string(name) + " = R\"deki(" + text + ")deki\";\n"; };
     const std::string generated =
@@ -738,7 +745,9 @@ TEST(GLBackend, TheBuiltInShaderIsWhatTheMeshUseCompilesTo)
         literal("kBuiltinMeshVertexES", program.es.vertex) + "\n" +
         literal("kBuiltinMeshFragmentES", program.es.fragment) + "\n" +
         literal("kBuiltinMeshVertexGL", program.gl.vertex) + "\n" +
-        literal("kBuiltinMeshFragmentGL", program.gl.fragment);
+        literal("kBuiltinMeshFragmentGL", program.gl.fragment) + "\n" +
+        literal("kBuiltinMeshCutoutFragmentES", cutout.es.fragment) + "\n" +
+        literal("kBuiltinMeshCutoutFragmentGL", cutout.gl.fragment);
 
     const std::string path = std::string(DEKI_3D_SOURCE_DIR) + "/GLMesh3DBuiltinShader.inl";
     std::string current;

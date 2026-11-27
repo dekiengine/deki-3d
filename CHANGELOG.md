@@ -58,6 +58,13 @@ alongside one that has them.
   impostor's picture comes in this way.
 
 ### Changed
+- **Opaque meshes draw without the alpha test.** Every mesh program, the
+  built-in one and each `.shader`'s, comes in two: `mesh` with no `discard`,
+  for every material that does not alpha test, and `mesh-cutout` with it.
+  A `discard` in a program, taken or not, kept a tiled GPU from skipping the
+  pixels nearer meshes hide: on an Anbernic RG40XX H (Mali-G31) the Terrain
+  package's ground went from 24 ms a frame to under 17. A `.shader` compiled
+  before has only `mesh`, which alpha-tested materials go on drawing with.
 - **Less work a pixel.** The shading model works out a face's normal from
   the screen only for a flat mesh or one without normals, and an impostor's
   turned normal only on its card. On a small GPU that was a good part of

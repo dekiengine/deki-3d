@@ -165,6 +165,7 @@ public:
         m_GL.DeleteTextures(kScratchTextures, m_ScratchTexture);
         m_GL.DeleteVertexArrays(1, &m_VertexArray);
         m_GL.DeleteProgram(m_Builtin.id);
+        m_GL.DeleteProgram(m_BuiltinCutout.id);
         for (auto& entry : m_Custom)
         {
             m_GL.DeleteProgram(entry.second.id);
@@ -196,19 +197,23 @@ public:
     };
 
     /// The program that draws `shader`: its own, compiled the first time,
-    /// or the built-in one for none, or for one that does not compile.
-    const Program& ProgramFor(const DekiRendering::ShaderAsset* shader)
+    /// or the built-in one for none, or for one that does not compile. With
+    /// `cutout` the version with the alpha test (MeshShaderUse.h), for a
+    /// material that has one; without, the one with no discard at all.
+    const Program& ProgramFor(const DekiRendering::ShaderAsset* shader, bool cutout)
     {
+        const Program& builtin = cutout ? m_BuiltinCutout : m_Builtin;
         if (!shader)
         {
-            return m_Builtin;
+            return builtin;
         }
-        auto [it, fresh] = m_Custom.try_emplace(shader->Revision());
+        const uint64_t key = static_cast<uint64_t>(shader->Revision()) << 1 | (cutout ? 1u : 0u);
+        auto [it, fresh] = m_Custom.try_emplace(key);
         if (fresh)
         {
-            it->second = Link(shader);  // id 0 when it failed: said once, then built-in
+            it->second = Link(shader, cutout);  // id 0 when it failed: said once, then built-in
         }
-        return it->second.id ? it->second : m_Builtin;
+        return it->second.id ? it->second : builtin;
     }
 
     /// Everything a batch needs bound, once per batch.
@@ -433,8 +438,9 @@ private:
 
     bool Build()
     {
-        m_Builtin = Link(nullptr);
-        if (!m_Builtin.id)
+        m_Builtin = Link(nullptr, false);
+        m_BuiltinCutout = Link(nullptr, true);
+        if (!m_Builtin.id || !m_BuiltinCutout.id)
         {
             return false;
         }
@@ -451,15 +457,23 @@ private:
     }
 
     /// The built-in program for `shader` null, otherwise the shader's "mesh"
-    /// program. Id 0, with the reason logged, when it does not build.
-    Program Link(const DekiRendering::ShaderAsset* shader)
+    /// program, or with `cutout` its "mesh-cutout" one. Id 0, with the reason
+    /// logged, when it does not build.
+    Program Link(const DekiRendering::ShaderAsset* shader, bool cutout)
     {
         const bool es = m_Context->IsES();
         std::string vertex = es ? kBuiltinMeshVertexES : kBuiltinMeshVertexGL;
-        std::string fragment = es ? kBuiltinMeshFragmentES : kBuiltinMeshFragmentGL;
+        std::string fragment = cutout ? (es ? kBuiltinMeshCutoutFragmentES : kBuiltinMeshCutoutFragmentGL)
+                                      : (es ? kBuiltinMeshFragmentES : kBuiltinMeshFragmentGL);
         if (shader)
         {
-            const DekiRendering::ShaderProgramSource* source = shader->Program("mesh", es);
+            const DekiRendering::ShaderProgramSource* source = shader->Program(cutout ? "mesh-cutout" : "mesh", es);
+            if (!source && cutout)
+            {
+                // Compiled before there was a cutout version: its one program
+                // has the alpha test.
+                source = shader->Program("mesh", es);
+            }
             if (!source)
             {
                 DEKI_LOG_ERROR("deki-3d: a mesh's shader has neither Shade() nor Displace(), so it is not a mesh "
@@ -644,8 +658,10 @@ private:
     std::shared_ptr<GLContext> m_Context;
     const GL& m_GL;
     Program m_Builtin;
-    // By shader revision; a revision that did not build keeps id 0.
-    std::unordered_map<uint32_t, Program> m_Custom;
+    Program m_BuiltinCutout;
+    // By shader revision and version (twice the revision, plus 1 for the
+    // cutout); one that did not build keeps id 0.
+    std::unordered_map<uint64_t, Program> m_Custom;
     GLuint m_VertexArray = 0;
     GLuint m_ScratchBuffers[2] = { 0, 0 };
     static constexpr int kScratchTextures = 1 + Material3D::kShaderTextures;
@@ -810,7 +826,7 @@ void GLMesh3DBackend::DrawShadowCaster(int slot, const Mesh3D& mesh, const Mater
             (materials && sub.materialIndex < materialCount) ? materials[sub.materialIndex] : Material3D{};
         // The mesh's own program, so its shader moves the vertices as when
         // it is drawn; unlit, which samples no shadow map.
-        const GLDevice::Program& program = m_Device.ProgramFor(material.shader);
+        const GLDevice::Program& program = m_Device.ProgramFor(material.shader, material.alphaTest);
         const GLDevice::Uniforms& u = program.u;
         gl.UseProgram(program.id);
         gl.UniformMatrix4fv(u.mvp, 1, gl::kTrue, &mvp.m[0][0]);
@@ -1097,7 +1113,7 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
 
         // The material's program: its shader's, or the built-in one. A switch
         // sets the batch's uniforms on it, and the mesh's once per mesh.
-        const GLDevice::Program& program = m_Device.ProgramFor(material.shader);
+        const GLDevice::Program& program = m_Device.ProgramFor(material.shader, material.alphaTest);
         const GLDevice::Uniforms& u = program.u;
         if (m_Program != &program)
         {

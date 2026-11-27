@@ -315,13 +315,16 @@ float4 Shade(Fragment f)
   with its own filter, mipmaps and wrapping, so a tiled photo repeats on its
   own. `uTextures` says which are set, bit 0 for `uTexture1`.
 
-On a small GPU (a one-core Mali-G31) these cost most, measured on the
-Terrain package's ground: reads of large textures, more than arithmetic;
-work the shading model already did done again (`LightAt` where `f.light`
-would do, a second shadow read rather than `f.shadow`), which can make the
-whole program several times slower even where it is never run; and
-`SampleGrad`. Work out what does not change into an image once, read it
-with plain `Sample`, and draw near things first.
+Each file compiles to two mesh programs: `mesh`, with no alpha test, for
+every material without one, and `mesh-cutout` for a material with
+`alphaTest`. A `discard` anywhere in a program, even one never taken, makes
+a tiled GPU shade every pixel a mesh covers, hidden or not: on a one-core
+Mali-G31 the Terrain package's ground went from 26 to under 17 ms a frame
+without it. Drawing near things first helps the same way. Arm's Mali
+Offline Compiler (`malioc`, in Arm Performance Studio) shows what a program
+costs on a Mali, cycle by cycle and register by register, and says "Modifies
+coverage" and "late ZS update" for a program that keeps the GPU from skipping
+hidden pixels.
 
 The editor compiles the file to GLSL for each device that draws it
 (deki-rendering's README, "Shaders"); one that does not compile is an error
