@@ -178,11 +178,13 @@ float2 WeatherAt(float3 normal, float3 position)
     {
         return float2(-8.0, 0.0);
     }
-    const float grazing = 1.0 - saturate(dot(normal, normalize(uEye - position)));
+    // By how low the eye looks across level ground, not by this corner's
+    // own normal: on a coarse mesh that showed its triangles.
+    const float grazing = 1.0 - saturate(normalize(uEye - position).y);
     const float grazing2 = grazing * grazing;
     const float mirror = 0.04 + 0.96 * grazing2 * grazing2 * grazing;
     const float bare = 1.0 - saturate(uWeather.y * 3.0);
-    return float2(SnowLevel(normal), mirror * 0.6 * uWeather.x * bare * saturate(normal.y));
+    return float2(SnowLevel(normal), mirror * 0.6 * uWeather.x * bare * saturate(normal.y * 2.0 - 0.6));
 }
 
 // WeatheredAlbedo for a shader that has the surface's grain at hand (0 to 1,
