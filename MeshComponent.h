@@ -102,6 +102,9 @@ public:
     /// Whether a MeshSourceComponent on the same object makes a backdrop
     /// (MeshSourceComponent::IsBackdrop).
     bool IsBackdrop() const;
+    /// Whether a MeshSourceComponent on the same object makes an overlay
+    /// (MeshSourceComponent::IsOverlay).
+    bool IsOverlay() const;
     /// The haze a MeshSourceComponent on the same object gives the scene
     /// (MeshSourceComponent::ProvideHaze); false for none.
     bool ProvideHaze(Deki3D::Haze3D& out) const;

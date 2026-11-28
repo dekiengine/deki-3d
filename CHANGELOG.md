@@ -15,6 +15,9 @@ alongside one that has them.
   ambient on what faces down, blended to `ambient` on what faces up
   (`AmbientAt`). Shaders get `uAmbientGround`. Set from an ambient Light that
   lights by sky and ground.
+- **Overlays**: `MeshSourceComponent::IsOverlay`, a see-through mesh drawn
+  after the batch's other meshes and its backdrops, so it is laid over all
+  of them, the sky too (rain). It casts no shadows.
 - **Cloud shade**: `MeshSourceComponent::ProvideCloudShade`, a map a
   backdrop lays flat over the world that holds back the directional lights
   (`CloudShade3D`, `CloudShadeAt`). Read once a pixel on the GPU (once a

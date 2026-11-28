@@ -68,6 +68,8 @@ private:
     void EndBatch();
     /// Draws the batch's backdrops, held back until its other meshes drew.
     void DrawBackdrops();
+    /// Draws the batch's overlays, after its backdrops.
+    void DrawOverlays();
     /// A step of the frame the Frame Debugger takes (deki-rendering's
     /// FrameDebug.h): what `name` drew, with the picture it drew into.
     void DebugStep(const char* name, const Deki::Object* obj, const Mesh3D& geometry, size_t materials,
@@ -164,6 +166,10 @@ private:
     };
     std::vector<Backdrop> m_Backdrops;
     size_t m_BackdropCount = 0;
+    // The batch's overlays (MeshSourceComponent::IsOverlay), drawn after its
+    // backdrops, the same way.
+    std::vector<Backdrop> m_Overlays;
+    size_t m_OverlayCount = 0;
 };
 
 }  // namespace Deki3D

@@ -216,6 +216,13 @@ bool MeshComponent::IsBackdrop() const
     return source && source->IsBackdrop();
 }
 
+bool MeshComponent::IsOverlay() const
+{
+    const Deki::Object* owner = GetOwner();
+    const MeshSourceComponent* source = owner ? owner->GetComponent<MeshSourceComponent>() : nullptr;
+    return source && source->IsOverlay();
+}
+
 bool MeshComponent::ProvideHaze(Deki3D::Haze3D& out) const
 {
     const Deki::Object* owner = GetOwner();

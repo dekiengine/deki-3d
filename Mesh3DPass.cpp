@@ -262,6 +262,7 @@ void Mesh3DPass::BeginFrame(DekiRendering::RenderContext& ctx)
     m_Started = false;
     m_Pending = false;
     m_BackdropCount = 0;
+    m_OverlayCount = 0;
 
     if (!ctx.camera || !ctx.buffer || ctx.width <= 0 || ctx.height <= 0)
     {
@@ -429,7 +430,8 @@ void Mesh3DPass::PlanShadows(const Deki::Object* sceneObject)
     auto take = [&](const Deki::Object* obj)
     {
         const MeshComponent* mesh = obj->GetComponent<MeshComponent>();
-        const Mesh3D* geometry = mesh && mesh->castShadows && !mesh->IsBackdrop() ? mesh->Resolve() : nullptr;
+        const Mesh3D* geometry =
+            mesh && mesh->castShadows && !mesh->IsBackdrop() && !mesh->IsOverlay() ? mesh->Resolve() : nullptr;
         if (!geometry)
         {
             return;
@@ -717,9 +719,23 @@ void Mesh3DPass::DrawBackdrops()
     m_BackdropCount = 0;
 }
 
+void Mesh3DPass::DrawOverlays()
+{
+    for (size_t i = 0; i < m_OverlayCount; ++i)
+    {
+        const Backdrop& overlay = m_Overlays[i];
+        m_Backend->DrawMesh(*overlay.geometry, overlay.materials.data(),
+                            static_cast<uint16_t>(overlay.materials.size()), overlay.mvp, overlay.normalMatrix,
+                            overlay.model);
+        DebugStep("3D overlay", nullptr, *overlay.geometry, overlay.materials.size(), nullptr, 0.0f);
+    }
+    m_OverlayCount = 0;
+}
+
 void Mesh3DPass::EndBatch()
 {
     DrawBackdrops();
+    DrawOverlays();
     m_Backend->EndFrame();
     // Where the 2D is drawn on the GPU, what the batch wrote into the buffer
     // goes over the 2D before it and under the 2D after.
@@ -885,14 +901,18 @@ void Mesh3DPass::Execute(Deki::Object* obj, DekiRendering::RenderContext& ctx)
         }
     }
 
-    // A backdrop waits for the batch's other meshes, which hide parts of it.
-    if (drawsMesh && mesh->IsBackdrop())
+    // A backdrop waits for the batch's other meshes, which hide parts of it,
+    // and an overlay for the backdrops too, which it is laid over.
+    const bool overlay = drawsMesh && mesh->IsOverlay();
+    if (drawsMesh && (mesh->IsBackdrop() || overlay))
     {
-        if (m_BackdropCount == m_Backdrops.size())
+        std::vector<Backdrop>& list = overlay ? m_Overlays : m_Backdrops;
+        size_t& count = overlay ? m_OverlayCount : m_BackdropCount;
+        if (count == list.size())
         {
-            m_Backdrops.emplace_back();
+            list.emplace_back();
         }
-        Backdrop& backdrop = m_Backdrops[m_BackdropCount++];
+        Backdrop& backdrop = list[count++];
         backdrop.geometry = geometry;
         backdrop.materials.assign(m_Materials.begin(), m_Materials.end());
         backdrop.mvp = Mul(m_ViewProjection, model);

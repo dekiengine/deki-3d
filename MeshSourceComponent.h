@@ -76,6 +76,11 @@ public:
     /// skips its pixels that they hide, and it casts no shadows.
     virtual bool IsBackdrop() const { return false; }
 
+    /// Whether the mesh is an overlay, as rain is: see-through, in front of
+    /// everything, drawn after the batch's other meshes and its backdrops so
+    /// it is laid over all of them. It hides nothing and casts no shadows.
+    virtual bool IsOverlay() const { return false; }
+
     /// The haze a backdrop gives the scene: a sky's colour at the horizon, so
     /// far things fade into the sky behind them. False for none.
     virtual bool ProvideHaze(Haze3D& out) const
