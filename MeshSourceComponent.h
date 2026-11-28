@@ -83,6 +83,14 @@ public:
         (void)out;
         return false;
     }
+
+    /// The shade a backdrop's clouds cast on the scene: the directional
+    /// lights reach the ground through it. False for none.
+    virtual bool ProvideCloudShade(CloudShade3D& out) const
+    {
+        (void)out;
+        return false;
+    }
 };
 
 }  // namespace Deki3D

@@ -964,6 +964,7 @@ void Raster3D::DrawMesh(const Mesh3D& mesh, const Material3D* materials, uint16_
         part.normalMatrix = &normalMatrix;
         part.model = &model;
         part.ambient = m_Config.ambient;
+        part.ambientGround = m_Config.ambientGround;
         part.firstIndex = sub.firstIndex;
         part.materialIndex = materialIndex;
         part.shading = material.shading;
@@ -1018,6 +1019,7 @@ void Raster3D::ShadeTriangles(const MeshPart& part, uint32_t first, uint32_t end
     const Deki::Mat4& normalMatrix = *part.normalMatrix;
     const Deki::Mat4& model = *part.model;
     const Deki::Vector3 ambient = part.ambient;
+    const Deki::Vector3 ambientGround = part.ambientGround;
     const uint16_t materialIndex = part.materialIndex;
     const ShadingModel shading = part.shading;
     const bool cullBack = part.cullBack;
@@ -1111,7 +1113,8 @@ void Raster3D::ShadeTriangles(const MeshPart& part, uint32_t first, uint32_t end
                 }
                 float w = 1.0f;
                 const Deki::Vector3 at = Deki3D::TransformPoint(model, v->position, w);
-                const Deki::Vector3 light = LightAt(ambient, m_MeshLights, m_MeshLightCount, at, n);
+                const Deki::Vector3 light = LightAt(AmbientAt(ambient, ambientGround, n), m_MeshLights,
+                                                    m_MeshLightCount, at, n, CloudShadeAt(m_Config.clouds, at));
                 v->clip.lightR = light.x;
                 v->clip.lightG = light.y;
                 v->clip.lightB = light.z;
@@ -1134,7 +1137,8 @@ void Raster3D::ShadeTriangles(const MeshPart& part, uint32_t first, uint32_t end
             float w = 1.0f;
             const Deki::Vector3 middle = (p0 + p1 + p2) * (1.0f / 3.0f);
             const Deki::Vector3 at = Deki3D::TransformPoint(model, middle, w);
-            const Deki::Vector3 light = LightAt(ambient, m_MeshLights, m_MeshLightCount, at, faceNormal);
+            const Deki::Vector3 light = LightAt(AmbientAt(ambient, ambientGround, faceNormal), m_MeshLights,
+                                                m_MeshLightCount, at, faceNormal, CloudShadeAt(m_Config.clouds, at));
             ClipVertex cv[3] = { c0, c1, c2 };
             for (ClipVertex& v : cv)
             {

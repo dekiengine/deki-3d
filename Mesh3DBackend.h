@@ -53,10 +53,19 @@ struct ShadowMap
 
 /// The light reaching a surface at `position` facing `normal` (unit), world
 /// space: the ambient, plus each light by how near it is and how much the
-/// surface faces it, capped at twice a colour. The software rasteriser lights
-/// with it; the GPU's mesh shader does the same sum (editor/MeshShaderUse.cpp).
+/// surface faces it, capped at twice a colour; `clouds` of each directional
+/// light (CloudShadeAt). The software rasteriser lights with it; the GPU's
+/// mesh shader does the same sum (editor/MeshShaderUse.cpp).
 DEKI_3D_API Deki::Vector3 LightAt(const Deki::Vector3& ambient, const Light3D* lights, int count,
-                                  const Deki::Vector3& position, const Deki::Vector3& normal);
+                                  const Deki::Vector3& position, const Deki::Vector3& normal, float clouds = 1.0f);
+
+/// How much of the directional lights' light `shade` lets through at world
+/// `position`, 0 to 1: 1 without a map.
+DEKI_3D_API float CloudShadeAt(const CloudShade3D& shade, const Deki::Vector3& position);
+
+/// The ambient light on a surface facing `normal` (unit): `sky` facing up,
+/// `ground` facing down, blended between by how far it faces up.
+DEKI_3D_API Deki::Vector3 AmbientAt(const Deki::Vector3& sky, const Deki::Vector3& ground, const Deki::Vector3& normal);
 
 struct RasterConfig
 {
@@ -110,9 +119,11 @@ struct RasterConfig
 
     /// The light of the lit shading models: the ambient, and up to kMaxLights
     /// lights. The default is a grey ambient and a sun from above, in front,
-    /// to the left; Mesh3DPass sets the scene's.
+    /// to the left; Mesh3DPass sets the scene's. The ambient is `ambient` on
+    /// what faces up and `ambientGround` on what faces down (AmbientAt).
     static constexpr int kMaxLights = 8;
     Deki::Vector3 ambient = Deki::Vector3(0.25f, 0.25f, 0.25f);
+    Deki::Vector3 ambientGround = Deki::Vector3(0.25f, 0.25f, 0.25f);
     Light3D lights[kMaxLights];
     int lightCount = 1;
 
@@ -125,6 +136,10 @@ struct RasterConfig
     /// from. The GPU only; Mesh3DPass sets the scene's.
     Haze3D haze;
     Deki::Vector3 eye;
+
+    /// The shade the scene's clouds cast on the directional lights' light.
+    /// Mesh3DPass sets the scene's.
+    CloudShade3D clouds;
 
     RasterConfig()
     {

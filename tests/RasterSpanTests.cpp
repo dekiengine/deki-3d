@@ -237,11 +237,13 @@ void Light(Lighting lighting, Material3D& material, RasterConfig& config)
     if (lighting == Lighting::Coloured)
     {
         config.ambient = Deki::Vector3(0.3f, 0.15f, 0.45f);
+        config.ambientGround = config.ambient;
         config.lights[0].color = Deki::Vector3(1.3f, 0.8f, 0.4f);
     }
     else if (lighting == Lighting::Bright)
     {
         config.ambient = Deki::Vector3(0.6f, 0.6f, 0.6f);
+        config.ambientGround = config.ambient;
         config.lights[0].color = Deki::Vector3(1.2f, 1.2f, 1.2f);
     }
 }

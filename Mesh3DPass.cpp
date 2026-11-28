@@ -363,6 +363,10 @@ void Mesh3DPass::Start(const Deki::Object* sceneObject)
         {
             m_Config.haze = Haze3D{};
         }
+        if (!backdrop->ProvideCloudShade(m_Config.clouds))
+        {
+            m_Config.clouds = CloudShade3D{};
+        }
     }
     PlanShadows(sceneObject);
     // Only when each frame starts from a clear: a frame kept from the last
@@ -578,6 +582,7 @@ void Mesh3DPass::GatherLights(const Deki::Object* sceneObject)
 {
     DEKI_PROFILE_SCOPE_C("rendering", "3D lights");
     m_Config.ambient = Deki::Vector3(0.0f, 0.0f, 0.0f);
+    m_Config.ambientGround = Deki::Vector3(0.0f, 0.0f, 0.0f);
     m_Config.lightCount = 0;
     m_ShadowLights.clear();
 #ifndef DEKI_FEATURE_LIGHTS
@@ -604,7 +609,11 @@ void Mesh3DPass::GatherLights(const Deki::Object* sceneObject)
                                   light->color.b / 255.0f * light->intensity);
         if (light->type == DekiRendering::LightType::Ambient)
         {
+            const Deki::Color below = light->FromBelow();
             m_Config.ambient = m_Config.ambient + color;
+            m_Config.ambientGround = m_Config.ambientGround + Deki::Vector3(below.r / 255.0f * light->intensity,
+                                                                            below.g / 255.0f * light->intensity,
+                                                                            below.b / 255.0f * light->intensity);
         }
         else
         {

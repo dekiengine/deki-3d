@@ -11,6 +11,16 @@ alongside one that has them.
 ## Unreleased
 
 ### Added
+- **The ambient from above and below**: `RasterConfig::ambientGround`, the
+  ambient on what faces down, blended to `ambient` on what faces up
+  (`AmbientAt`). Shaders get `uAmbientGround`. Set from an ambient Light that
+  lights by sky and ground.
+- **Cloud shade**: `MeshSourceComponent::ProvideCloudShade`, a map a
+  backdrop lays flat over the world that holds back the directional lights
+  (`CloudShade3D`, `CloudShadeAt`). Read once a pixel on the GPU (once a
+  corner in the software rasteriser); a program is made without it when
+  there is none. Shaders get `f.clouds`, and `f.shadow` has it in for a
+  directional light's shadow map.
 - **Frame Debugger steps** for each mesh, impostor and backdrop, shown in
   the 3D picture they draw into, with triangles, draw calls, vertices,
   materials and size on the screen (`Mesh3DBackend::ReadTarget`). The pass

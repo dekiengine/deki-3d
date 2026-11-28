@@ -271,6 +271,7 @@ TEST(GLBackend, ColouredLightsMatchSoftware)
     Raster3D software;
     RasterConfig config;
     config.ambient = Deki::Vector3(0.15f, 0.1f, 0.2f);
+    config.ambientGround = config.ambient;
     config.lightCount = 3;
     config.lights[0].kind = Light3D::Kind::Directional;
     config.lights[0].color = Deki::Vector3(0.9f, 0.4f, 0.2f);
@@ -303,6 +304,77 @@ TEST(GLBackend, ColouredLightsMatchSoftware)
     }
 }
 
+TEST(GLBackend, SkyAndGroundAmbientMatchesSoftware)
+{
+    REQUIRE_GPU(gpu);
+    Cube cube = MakeCube();
+    Raster3D software;
+    RasterConfig config;
+    config.ambient = Deki::Vector3(0.5f, 0.6f, 0.9f);
+    config.ambientGround = Deki::Vector3(0.4f, 0.25f, 0.1f);
+    config.lightCount = 0;
+    const View view = CornerView(0.3f);
+    for (ShadingModel shading : { ShadingModel::VertexLit, ShadingModel::Flat })
+    {
+        Material3D material;
+        material.shading = shading;
+        const auto s = Draw(software, cube.mesh, material, view, Deki::ColorFormat::ARGB8888, config);
+        const auto g = Draw(*gpu.backend, cube.mesh, material, view, Deki::ColorFormat::ARGB8888, config);
+        ExpectAlike(Compare(s, g, Deki::ColorFormat::ARGB8888, 16), 0.06,
+                    shading == ShadingModel::VertexLit ? "vertex lit" : "flat");
+    }
+}
+
+TEST(GLBackend, CloudShadeMatchesSoftware)
+{
+    REQUIRE_GPU(gpu);
+    Cube cube = MakeCube();
+    Raster3D software;
+    // Soft stripes of shade, wide against the cube so a triangle's corners
+    // see them alike.
+    static uint8_t s_Pixels[16 * 16];
+    for (int y = 0; y < 16; ++y)
+    {
+        for (int x = 0; x < 16; ++x)
+        {
+            s_Pixels[y * 16 + x] = static_cast<uint8_t>(64 + 191 * x / 15);
+        }
+    }
+    Texture3D map;
+    map.pixels = s_Pixels;
+    map.format = TexelFormat::ALPHA8;
+    map.width = 16;
+    map.height = 16;
+    map.widthShift = 4;
+    map.heightShift = 4;
+    map.filter = Deki::TextureFilter::Bilinear;
+    map.revision = NextRevision();
+    RasterConfig config;
+    config.ambient = Deki::Vector3(0.1f, 0.1f, 0.1f);
+    config.ambientGround = config.ambient;
+    config.lightCount = 1;
+    config.lights[0].kind = Light3D::Kind::Directional;
+    config.lights[0].color = Deki::Vector3(1.0f, 0.9f, 0.8f);
+    config.lights[0].direction = Deki::Vector3(-0.3f, -0.9f, -0.2f);
+    config.clouds.map = &map;
+    config.clouds.perMetre = 0.05f;
+    config.clouds.offsetX = 0.3f;
+    const View view = CornerView(0.3f);
+    for (ShadingModel shading : { ShadingModel::VertexLit, ShadingModel::Flat })
+    {
+        Material3D material;
+        material.shading = shading;
+        const auto s = Draw(software, cube.mesh, material, view, Deki::ColorFormat::ARGB8888, config);
+        const auto g = Draw(*gpu.backend, cube.mesh, material, view, Deki::ColorFormat::ARGB8888, config);
+        ExpectAlike(Compare(s, g, Deki::ColorFormat::ARGB8888, 16), 0.06,
+                    shading == ShadingModel::VertexLit ? "vertex lit" : "flat");
+        RasterConfig clear = config;
+        clear.clouds = CloudShade3D{};
+        const auto c = Draw(*gpu.backend, cube.mesh, material, view, Deki::ColorFormat::ARGB8888, clear);
+        EXPECT_GT(Compare(c, g, Deki::ColorFormat::ARGB8888, 16).mismatched, 1000) << "the shade shows";
+    }
+}
+
 // A cube over a floor, the sun from the side and above: the floor is in the
 // cube's shadow on the far side and in its light on the near one, and with
 // no shadow map the two sides are lit alike.
@@ -318,6 +390,7 @@ TEST(GLBackend, ACubeShadowsTheFloor)
 
     RasterConfig config;
     config.ambient = Deki::Vector3(0.1f, 0.1f, 0.1f);
+    config.ambientGround = config.ambient;
     config.lightCount = 1;
     config.lights[0].kind = Light3D::Kind::Directional;
     config.lights[0].color = Deki::Vector3(1, 1, 1);
@@ -1298,6 +1371,7 @@ TEST(GLBackend, AnOffCentrePillarShadowsItsFarSide)
                                                  Deki::Vector3(0, 0, -1)));
     RasterConfig config;
     config.ambient = Deki::Vector3(0.1f, 0.1f, 0.1f);
+    config.ambientGround = config.ambient;
     config.lightCount = 1;
     config.lights[0].kind = Light3D::Kind::Directional;
     config.lights[0].color = Deki::Vector3(1, 1, 1);
@@ -1387,6 +1461,7 @@ TEST(GLBackend, DISABLED_AModelUnderTheSun)
 
     RasterConfig config;
     config.ambient = Deki::Vector3(0.18f, 0.2f, 0.25f);
+    config.ambientGround = config.ambient;
     config.lightCount = 1;
     config.lights[0].kind = Light3D::Kind::Directional;
     config.lights[0].color = Deki::Vector3(1, 0.95f, 0.85f);

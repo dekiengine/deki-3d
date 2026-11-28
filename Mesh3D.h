@@ -239,6 +239,18 @@ struct Haze3D
     Deki::Vector3 toward = Deki::Vector3(0.0f, 1.0f, 0.0f);     // towards the sun, a unit vector in the world
 };
 
+/// The shade clouds cast: a map laid flat over the world, repeating, whose
+/// alpha says how much of the directional lights' light gets through (255
+/// all of it). A backdrop gives it (MeshSourceComponent::ProvideCloudShade);
+/// it is read once a corner, so its shade should be soft.
+struct CloudShade3D
+{
+    const Texture3D* map = nullptr;  // ALPHA8, read bilinear
+    float perMetre = 0.0f;           // repeats of the map a metre of world x and z; 0 for no shade
+    float offsetX = 0.0f;            // where the world's x = 0, z = 0 falls on it, in repeats
+    float offsetZ = 0.0f;
+};
+
 /// A range of the index buffer drawn with one material, like one draw call.
 struct Submesh3D
 {

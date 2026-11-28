@@ -26,11 +26,13 @@ const char* const kMeshShaderHead = R"(
 uniform float4x4 uMvp;
 uniform float4x4 uModel;         // object to world
 uniform float4x4 uNormalMatrix;  // rotation only, as in the software rasteriser
-// The scene's light (Mesh3DBackend.h's Light3D): the ambient, and up to 8
+// The scene's light (Mesh3DBackend.h's Light3D): the ambient (from above and
+// from below), and up to 8
 // lights, each its position and kind (0 directional, 1 point, 2 spot), the
 // way it travels and its range, its colour times its intensity, and a spot's
 // cone (the cosines of its edge and of where it starts to fade).
 uniform float3 uAmbient;
+uniform float3 uAmbientGround;
 uniform int uLightCount;
 uniform float4 uLightPosition[8];
 uniform float4 uLightDirection[8];
@@ -72,6 +74,11 @@ uniform float3 uHazeSun;
 uniform float3 uHazeToward;
 uniform float3 uEye;
 uniform int uHazed;
+// The shade the scene's clouds cast (Mesh3D.h's CloudShade3D): whether there
+// is one (written into the program), and its repeats a metre and offset.
+uniform int uCloudShade;
+uniform float3 uCloudPlace;
+uniform float2 uShadowClouded;   // 1 for a shadow map whose light is directional, which the clouds hold back
 
 Texture2D uTexture;
 SamplerState uTextureSampler;
@@ -96,6 +103,10 @@ SamplerState uTexture6Sampler;
 // An array of images (Material3D::shaderArray), read by their number:
 // uTextureArray.Sample(uTextureArraySampler, float3(uv, number)).
 Texture2DArray uTextureArray;
+// The clouds' shade, laid flat over the world: alpha how much of the
+// directional lights' light gets through.
+Texture2D uCloudShadeMap;
+SamplerState uCloudShadeMapSampler;
 SamplerState uTextureArraySampler;
 
 // How much of shadow map `map`'s light (1 or 2) reaches `position`: 0 in its
@@ -119,14 +130,30 @@ float ShadowAt(int map, float3 position)
                     : uShadowMap1.SampleCmpLevelZero(uShadowMap1Sampler, uv, depth);
 }
 
-// The light reaching a surface at `position` facing `normal` (unit), world
-// space, before shadows: the ambient, plus each light by how near it is and
-// how much the surface faces it (Mesh3DBackend.cpp's LightAt). In `open`
-// what no shadow map can block, in `shaded0` and `shaded1` what maps 1 and 2
-// can.
-void LightParts(float3 position, float3 normal, out float3 open, out float3 shaded0, out float3 shaded1)
+// How much of the directional lights' light the clouds let through at
+// `position`, world space: 1 without cloud shade (Mesh3DBackend.cpp's
+// CloudShadeAt).
+float CloudShadeAt(float3 position)
 {
-    open = uAmbient;
+    if (uCloudShade == 0)
+    {
+        return 1.0;
+    }
+    return uCloudShadeMap.SampleLevel(uCloudShadeMapSampler, position.xz * uCloudPlace.x + uCloudPlace.yz, 0.0).a;
+}
+
+// The light reaching a surface at `position` facing `normal` (unit), world
+// space, before shadows and the clouds' shade: the ambient, plus each light
+// by how near it is and how much the surface faces it (Mesh3DBackend.cpp's
+// LightAt). In `open` what nothing can hold back; in `sun` the directional
+// lights that cast no shadows, which the clouds' shade holds back
+// (CloudShadeAt); in `shaded0` and `shaded1` what maps 1 and 2 can, and the
+// clouds' shade where the map's light is directional (ShadowsAtUnder).
+void LightPieces(float3 position, float3 normal, out float3 open, out float3 sun, out float3 shaded0,
+                 out float3 shaded1)
+{
+    open = lerp(uAmbientGround, uAmbient, normal.y * 0.5 + 0.5);
+    sun = float3(0.0, 0.0, 0.0);
     shaded0 = float3(0.0, 0.0, 0.0);
     shaded1 = float3(0.0, 0.0, 0.0);
     for (int i = 0; i < uLightCount; i++)
@@ -167,6 +194,10 @@ void LightParts(float3 position, float3 normal, out float3 open, out float3 shad
         {
             shaded0 += light;
         }
+        else if (uCloudShade != 0 && at.w < 0.5)
+        {
+            sun += light;
+        }
         else
         {
             open += light;
@@ -174,11 +205,23 @@ void LightParts(float3 position, float3 normal, out float3 open, out float3 shad
     }
 }
 
+// The light reaching a surface at `position` facing `normal` (unit), world
+// space, before shadows (LightPieces): in `open` what no shadow map can
+// block, the clouds' shade taken in; in `shaded0` and `shaded1` what maps 1
+// and 2 can (Shadowed).
+void LightParts(float3 position, float3 normal, out float3 open, out float3 shaded0, out float3 shaded1)
+{
+    float3 sun;
+    LightPieces(position, normal, open, sun, shaded0, shaded1);
+    open += sun * CloudShadeAt(position);
+}
+
 // How much of shadow map 1's and 2's light reaches `position`, for each
-// whose light falls here at all; 1 for one whose light does not. With no
+// whose light falls here at all, with `clouds` of it where the map's light is
+// directional (CloudShadeAt); 1 for one whose light does not. With no
 // shadow maps (uShadowMaps written into the program as 0), none of this is
 // in it: on a small GPU the shadow reads cost registers even when untaken.
-float2 ShadowsAt(float3 shaded0, float3 shaded1, float3 position)
+float2 ShadowsAtUnder(float clouds, float3 shaded0, float3 shaded1, float3 position)
 {
     float2 reach = float2(1.0, 1.0);
     if (uShadowMaps > 0 && any(shaded0 > 0.0))
@@ -189,7 +232,14 @@ float2 ShadowsAt(float3 shaded0, float3 shaded1, float3 position)
     {
         reach.y = ShadowAt(2, position);
     }
-    return reach;
+    // The clouds' shade, on a map whose light is directional.
+    return reach * lerp(float2(1.0, 1.0), float2(clouds, clouds), uShadowClouded);
+}
+
+// ShadowsAtUnder, the clouds' shade read at `position`.
+float2 ShadowsAt(float3 shaded0, float3 shaded1, float3 position)
+{
+    return ShadowsAtUnder(CloudShadeAt(position), shaded0, shaded1, position);
 }
 
 // The parts put together, through the shadow maps at `position`: at most
@@ -217,12 +267,15 @@ struct Fragment
     float3 normal;    // world space: the vertex normal, or the face's when flat
     float3 light;     // the shading model's light per channel, 0 to 2 (1 the colour as it is)
     // Vertex lit: how much of shadow map 1's and 2's light reaches this pixel
-    // (uLightCone's z says which light casts into which), 1 where none is
-    // blocked. A Shade that lights a light again per pixel shadows it with
+    // (uLightCone's z says which light casts into which), the clouds' shade
+    // in for a directional light's, 1 where none is blocked. A Shade that lights a light again per pixel shadows it with
     // this, rather than reading the map a second time. 1 lit any other way.
     float2 shadow;
     float3 position;  // world space
     float2 pixel;     // window position, bottom left (0, 0)
+    // How much of the directional lights' light the clouds let through here
+    // (CloudShadeAt): 1 without cloud shade. `light` has it in.
+    float clouds;
 };
 )";
 
@@ -283,6 +336,9 @@ struct Varyings
     // The haze between the eye and the vertex: its colour times how much of
     // it there is (rgb), and how much (a).
     [[vk::location(8)]] float4 haze : TEXCOORD7;
+    // A vertex lit mesh's light from the directional lights that cast no
+    // shadows, held back per pixel by the clouds' shade.
+    [[vk::location(9)]] float3 sun : TEXCOORD8;
 };
 
 Varyings VertexMain(VertexIn v)
@@ -306,6 +362,7 @@ Varyings VertexMain(VertexIn v)
     o.light = float3(1.0, 1.0, 1.0);
     o.shaded0 = float3(0.0, 0.0, 0.0);
     o.shaded1 = float3(0.0, 0.0, 0.0);
+    o.sun = float3(0.0, 0.0, 0.0);
     if (uShading == 1 && uHasNormals != 0)
     {
         float3 n = o.normal;
@@ -314,7 +371,7 @@ Varyings VertexMain(VertexIn v)
         {
             n /= len;
         }
-        LightParts(o.position, n, o.light, o.shaded0, o.shaded1);
+        LightPieces(o.position, n, o.light, o.sun, o.shaded0, o.shaded1);
     }
 
     // The haze: thicker with distance, leaning to its sun colour round the
@@ -418,6 +475,13 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
 
     float3 light = i.light;
     float2 shadow = float2(1.0, 1.0);
+    // The clouds' shade, read for each pixel: across a large triangle its
+    // corners' would smear it.
+    float clouds = 1.0;
+    if (uShading != 0)
+    {
+        clouds = CloudShadeAt(i.position);
+    }
     if (uShading == 0)
     {
         light = float3(1.0, 1.0, 1.0);
@@ -425,12 +489,15 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
     else if (uTexMode >= 3 || uShading == 2)
     {
         // Per pixel: a picture from the surface it shows, a flat mesh from its face.
-        light = LightAt(i.position, uTexMode >= 3 ? pictured : face);
+        float3 open, sun, shaded0, shaded1;
+        LightPieces(i.position, uTexMode >= 3 ? pictured : face, open, sun, shaded0, shaded1);
+        const float2 reach = ShadowsAtUnder(clouds, shaded0, shaded1, i.position);
+        light = min(open + sun * clouds + shaded0 * reach.x + shaded1 * reach.y, 2.0);
     }
     else if (uShading == 1)
     {
-        shadow = ShadowsAt(i.shaded0, i.shaded1, i.position);
-        light = min(i.light + i.shaded0 * shadow.x + i.shaded1 * shadow.y, 2.0);
+        shadow = ShadowsAtUnder(clouds, i.shaded0, i.shaded1, i.position);
+        light = min(i.light + i.sun * clouds + i.shaded0 * shadow.x + i.shaded1 * shadow.y, 2.0);
     }
     float4 base = float4(colour.rgb * light, 1.0);
 
@@ -450,6 +517,7 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
     f.shadow = shadow;
     f.position = i.position;
     f.pixel = i.clip.xy;
+    f.clouds = clouds;
     const float3 shaded = Shade(f).rgb;
 #else
     const float3 shaded = base.rgb;

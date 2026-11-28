@@ -313,7 +313,8 @@ float4 Shade(Fragment f)
   there to build on. `LightAt(position, normal)` is the scene's light at a
   world position, shadows and all, for a shader that lights per pixel.
 - Uniforms: `uTime` (seconds), `uParams` and `uColor` (the component's
-  `shaderParams` and `shaderColor`), `uAmbient`, the light arrays, `uTexture`.
+  `shaderParams` and `shaderColor`), `uAmbient` and `uAmbientGround` (the
+  ambient from above and from below), the light arrays, `uTexture`.
   Matrices are row-major: `mul(M, v)`.
 - More images: a material's `shaderTextures` (up to six, set by a
   `MeshSourceComponent` that makes them) are `uTexture1` to `uTexture6`, each

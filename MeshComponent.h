@@ -105,6 +105,9 @@ public:
     /// The haze a MeshSourceComponent on the same object gives the scene
     /// (MeshSourceComponent::ProvideHaze); false for none.
     bool ProvideHaze(Deki3D::Haze3D& out) const;
+    /// The shade its clouds cast (MeshSourceComponent::ProvideCloudShade);
+    /// false for none.
+    bool ProvideCloudShade(Deki3D::CloudShade3D& out) const;
 
     /// Returns false, so the 2D path draws nothing: Mesh3DPass rasterises the
     /// mesh instead. The component derives from RendererComponent because that

@@ -285,6 +285,7 @@ private:
         const Deki::Mat4* normalMatrix;
         const Deki::Mat4* model;
         Deki::Vector3 ambient;
+        Deki::Vector3 ambientGround;
         uint32_t firstIndex;
         uint16_t materialIndex;
         ShadingModel shading;

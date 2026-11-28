@@ -240,7 +240,7 @@ public:
 
     struct Uniforms
     {
-        GLint mvp, model, normalMatrix, ambient, lightCount, shading, hasNormals, affine, snap, viewport;
+        GLint mvp, model, normalMatrix, ambient, ambientGround, lightCount, shading, hasNormals, affine, snap, viewport;
         GLint texture, texMode, alphaTest, tint, opacity, time, params, color;
         GLint shadowMatrix0, shadowMatrix1, shadowBias, shadowMap0, shadowMap1, shadowMaps;
         GLint lightPosition[RasterConfig::kMaxLights], lightDirection[RasterConfig::kMaxLights];
@@ -248,6 +248,7 @@ public:
         GLint picture[9];
         GLint textures, shaderTexture[Material3D::kShaderTextures], shaderArray;
         GLint haze, hazeSun, hazeToward, eye, hazed;
+        GLint cloudShade, cloudPlace, cloudMap, shadowClouded;
     };
     struct Program
     {
@@ -268,11 +269,13 @@ public:
         bool hasNormals = false;
         uint8_t texMode = 0;     // TexModeOf
         uint8_t shadowMaps = 0;  // the frame's shadow maps (RasterConfig::shadowCount)
+        bool cloudShade = false;  // the frame has the clouds' shade (RasterConfig::clouds)
 
         uint32_t Key() const
         {
             return (cutout ? 1u : 0u) | static_cast<uint32_t>(shading & 3u) << 1 | (hasNormals ? 1u : 0u) << 3 |
-                   static_cast<uint32_t>(texMode & 7u) << 4 | static_cast<uint32_t>(shadowMaps & 3u) << 7;
+                   static_cast<uint32_t>(texMode & 7u) << 4 | static_cast<uint32_t>(shadowMaps & 3u) << 7 |
+                   (cloudShade ? 1u : 0u) << 9;
         }
     };
 
@@ -428,6 +431,8 @@ public:
 
     /// The array texture unit: after the shader textures'.
     static constexpr int kArrayUnit = kFirstShaderTextureUnit + Material3D::kShaderTextures;
+    /// The clouds' shade (RasterConfig::clouds): after the array.
+    static constexpr int kCloudUnit = kArrayUnit + 1;
 
     /// Binds array texture `tex` (Texture3D::layers) to kArrayUnit, uploading
     /// it the first time; the active unit is 0 after. False when it cannot
@@ -626,6 +631,7 @@ private:
                 FixUniform(*text, "uHasNormals", variant->hasNormals ? 1 : 0);
                 FixUniform(*text, "uTexMode", variant->texMode);
                 FixUniform(*text, "uShadowMaps", variant->shadowMaps);
+                FixUniform(*text, "uCloudShade", variant->cloudShade ? 1 : 0);
                 // Not uTextures: with it written in, the Mali-G31's driver
                 // (r20p0) faults on the ground's program, reading address 0.
             }
@@ -662,6 +668,7 @@ private:
         program.u.model = at("u.uModel");
         program.u.normalMatrix = at("u.uNormalMatrix");
         program.u.ambient = at("u.uAmbient");
+        program.u.ambientGround = at("u.uAmbientGround");
         program.u.lightCount = at("u.uLightCount");
         program.u.shading = at("u.uShading");
         program.u.hasNormals = at("u.uHasNormals");
@@ -688,6 +695,10 @@ private:
         program.u.hazeToward = at("u.uHazeToward");
         program.u.eye = at("u.uEye");
         program.u.hazed = at("u.uHazed");
+        program.u.cloudShade = at("u.uCloudShade");
+        program.u.cloudPlace = at("u.uCloudPlace");
+        program.u.shadowClouded = at("u.uShadowClouded");
+        program.u.cloudMap = at("uCloudShadeMap");
         // Each sampler on its own unit, from the start: a colour and a shadow
         // sampler on one unit is an error at the first draw.
         m_GL.UseProgram(program.id);
@@ -703,6 +714,7 @@ private:
         }
         program.u.shaderArray = at("uTextureArray");
         m_GL.Uniform1i(program.u.shaderArray, kArrayUnit);
+        m_GL.Uniform1i(program.u.cloudMap, kCloudUnit);
         // An array is a struct of its own, its elements in `data`.
         char name[48];
         for (int l = 0; l < RasterConfig::kMaxLights; ++l)
@@ -823,7 +835,9 @@ private:
     std::unordered_map<uint64_t, Program> m_Custom;
     GLuint m_VertexArray = 0;
     GLuint m_ScratchBuffers[2] = { 0, 0 };
-    static constexpr int kScratchTextures = 1 + Material3D::kShaderTextures;
+    // One for each unit BindTexture binds to: the material's, its shader's
+    // and the clouds' shade.
+    static constexpr int kScratchTextures = kCloudUnit - kFirstShaderTextureUnit + 2;
     GLuint m_ScratchTexture[kScratchTextures] = {};
     // Whether this GPU reads ETC2: -1 until the first compressed texture, then 0 or 1.
     int m_ReadsEtc2 = -1;
@@ -1341,6 +1355,8 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
         variant.hasNormals = m_HasNormals;
         variant.texMode = static_cast<uint8_t>(TexModeOf(material));
         variant.shadowMaps = static_cast<uint8_t>(std::min(std::max(m_Config.shadowCount, 0), 2));
+        const CloudShade3D& clouds = m_Config.clouds;
+        variant.cloudShade = clouds.map && clouds.map->Valid() && clouds.perMetre > 0.0f;
         const GLDevice::Program& program = m_Device.ProgramFor(material.shader, variant);
         const GLDevice::Uniforms& u = program.u;
         if (m_Program != &program)
@@ -1348,6 +1364,7 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
             gl.UseProgram(program.id);
             gl.Uniform1i(u.texture, 0);
             gl.Uniform3f(u.ambient, m_Config.ambient.x, m_Config.ambient.y, m_Config.ambient.z);
+            gl.Uniform3f(u.ambientGround, m_Config.ambientGround.x, m_Config.ambientGround.y, m_Config.ambientGround.z);
             gl.Uniform1i(u.lightCount, m_Config.lightCount);
             for (int l = 0; l < m_Config.lightCount; ++l)
             {
@@ -1378,6 +1395,25 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
             gl.Uniform3f(u.hazeSun, haze.sunColor.x, haze.sunColor.y, haze.sunColor.z);
             gl.Uniform3f(u.hazeToward, haze.toward.x, haze.toward.y, haze.toward.z);
             gl.Uniform3f(u.eye, m_Config.eye.x, m_Config.eye.y, m_Config.eye.z);
+            // Written into a variant's text; set for a program made without one.
+            gl.Uniform1i(u.cloudShade, variant.cloudShade ? 1 : 0);
+            if (variant.cloudShade)
+            {
+                // The clouds hold back a shadow map's light where it is directional.
+                float clouded[2] = { 0.0f, 0.0f };
+                for (int l = 0; l < m_Config.lightCount; ++l)
+                {
+                    const Light3D& light = m_Config.lights[l];
+                    if (light.kind == Light3D::Kind::Directional && light.shadow >= 0 && light.shadow < 2 &&
+                        light.shadow < m_Config.shadowCount)
+                    {
+                        clouded[light.shadow] = 1.0f;
+                    }
+                }
+                gl.Uniform2f(u.shadowClouded, clouded[0], clouded[1]);
+                gl.Uniform3f(u.cloudPlace, clouds.perMetre, clouds.offsetX, clouds.offsetZ);
+                m_Device.BindTexture(*clouds.map, GLDevice::kCloudUnit);
+            }
             if (program.readsTime)
             {
                 // A shader that reads the time moves on its own.

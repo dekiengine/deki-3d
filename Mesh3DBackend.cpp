@@ -12,8 +12,43 @@ namespace
 std::atomic<uint32_t> s_Revision{ 0 };
 }  // namespace
 
+Deki::Vector3 AmbientAt(const Deki::Vector3& sky, const Deki::Vector3& ground, const Deki::Vector3& normal)
+{
+    const float up = normal.y * 0.5f + 0.5f;
+    return ground + (sky - ground) * up;
+}
+
+float CloudShadeAt(const CloudShade3D& shade, const Deki::Vector3& position)
+{
+    const Texture3D* map = shade.map;
+    if (!map || !map->Valid() || map->format != TexelFormat::ALPHA8 || map->palette || shade.perMetre <= 0.0f)
+    {
+        return 1.0f;
+    }
+    // Bilinear, repeating, as the GPU reads it: texel i's middle at (i + 0.5) / size.
+    const float u = (position.x * shade.perMetre + shade.offsetX) * map->width - 0.5f;
+    const float v = (position.z * shade.perMetre + shade.offsetZ) * map->height - 0.5f;
+    const float fu = std::floor(u);
+    const float fv = std::floor(v);
+    const float tu = u - fu;
+    const float tv = v - fv;
+    const auto at = [&](int x, int y)
+    {
+        const int w = map->width;
+        const int h = map->height;
+        x = ((x % w) + w) % w;
+        y = ((y % h) + h) % h;
+        return map->pixels[y * w + x] / 255.0f;
+    };
+    const int x = static_cast<int>(fu);
+    const int y = static_cast<int>(fv);
+    const float top = at(x, y) + (at(x + 1, y) - at(x, y)) * tu;
+    const float bottom = at(x, y + 1) + (at(x + 1, y + 1) - at(x, y + 1)) * tu;
+    return top + (bottom - top) * tv;
+}
+
 Deki::Vector3 LightAt(const Deki::Vector3& ambient, const Light3D* lights, int count, const Deki::Vector3& position,
-                      const Deki::Vector3& normal)
+                      const Deki::Vector3& normal, float clouds)
 {
     Deki::Vector3 sum = ambient;
     for (int i = 0; i < count; ++i)
@@ -24,6 +59,7 @@ Deki::Vector3 LightAt(const Deki::Vector3& ambient, const Light3D* lights, int c
         if (l.kind == Light3D::Kind::Directional)
         {
             toward = Deki::Vector3(-l.direction.x, -l.direction.y, -l.direction.z);
+            share = clouds;
         }
         else
         {

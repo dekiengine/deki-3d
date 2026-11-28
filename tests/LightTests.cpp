@@ -62,6 +62,52 @@ TEST(Light3D, ASurfaceTurnedAwayGetsNoneOfALight)
     EXPECT_NEAR(LightAt(ambient, &sun, 1, Deki::Vector3(), Deki::Vector3(side, side, 0)).y, 0.2f + side, 1e-5f);
 }
 
+TEST(Light3D, TheAmbientIsTheSkyAboveAndTheGroundBelow)
+{
+    const Deki::Vector3 sky(0.4f, 0.5f, 0.8f);
+    const Deki::Vector3 ground(0.3f, 0.2f, 0.1f);
+    const auto near = [](const Deki::Vector3& a, const Deki::Vector3& b)
+    { return std::fabs(a.x - b.x) < 1e-5f && std::fabs(a.y - b.y) < 1e-5f && std::fabs(a.z - b.z) < 1e-5f; };
+    EXPECT_TRUE(near(AmbientAt(sky, ground, Deki::Vector3(0, 1, 0)), sky));
+    EXPECT_TRUE(near(AmbientAt(sky, ground, Deki::Vector3(0, -1, 0)), ground));
+    EXPECT_TRUE(near(AmbientAt(sky, ground, Deki::Vector3(1, 0, 0)), (sky + ground) * 0.5f)) << "a wall, halfway";
+    EXPECT_TRUE(near(AmbientAt(sky, sky, Deki::Vector3(0, -1, 0)), sky)) << "the same both ways is even";
+}
+
+TEST(Light3D, CloudsShadeOnlyTheDirectionalLights)
+{
+    // Two texels across: all the light through on the left, none on the right.
+    static const uint8_t kPixels[4] = { 255, 0, 255, 0 };
+    Texture3D map;
+    map.pixels = kPixels;
+    map.format = TexelFormat::ALPHA8;
+    map.width = 2;
+    map.height = 2;
+    map.widthShift = 1;
+    map.heightShift = 1;
+    CloudShade3D shade;
+    shade.map = &map;
+    shade.perMetre = 0.5f;  // a repeat every 2 metres
+    EXPECT_NEAR(CloudShadeAt(shade, Deki::Vector3(0.5f, 0, 0.5f)), 1.0f, 1e-5f) << "the clear texel's middle";
+    EXPECT_NEAR(CloudShadeAt(shade, Deki::Vector3(1.5f, 0, 0.5f)), 0.0f, 1e-5f) << "the cloudy one's";
+    EXPECT_NEAR(CloudShadeAt(shade, Deki::Vector3(1.0f, 0, 7.0f)), 0.5f, 1e-5f) << "between, bilinear";
+    EXPECT_NEAR(CloudShadeAt(shade, Deki::Vector3(2.5f, 0, 0.5f)), 1.0f, 1e-5f) << "it repeats";
+    EXPECT_EQ(CloudShadeAt(CloudShade3D{}, Deki::Vector3(1.5f, 0, 0.5f)), 1.0f) << "no map, no shade";
+
+    const Light3D sun = Sun(Deki::Vector3(0, -1, 0), Deki::Vector3(1, 1, 1));
+    Light3D lamp;
+    lamp.kind = Light3D::Kind::Point;
+    lamp.color = Deki::Vector3(0.5f, 0.5f, 0.5f);
+    lamp.position = Deki::Vector3(0, 1, 0);
+    lamp.range = 100.0f;
+    const Deki::Vector3 up(0, 1, 0);
+    const Deki::Vector3 none(0, 0, 0);
+    EXPECT_NEAR(LightAt(none, &sun, 1, Deki::Vector3(), up, 0.25f).x, 0.25f, 1e-5f);
+    EXPECT_NEAR(LightAt(none, &lamp, 1, Deki::Vector3(), up, 0.0f).x, LightAt(none, &lamp, 1, Deki::Vector3(), up).x,
+                1e-6f)
+        << "a lamp under the cloud lights as before";
+}
+
 TEST(Light3D, ASpotLightsOnlyInsideItsCone)
 {
     Light3D spot = Point(Deki::Vector3(0, 5, 0), 20.0f);
