@@ -75,6 +75,14 @@ public:
     /// A backdrop is drawn after the other meshes of its batch, so a GPU
     /// skips its pixels that they hide, and it casts no shadows.
     virtual bool IsBackdrop() const { return false; }
+
+    /// The haze a backdrop gives the scene: a sky's colour at the horizon, so
+    /// far things fade into the sky behind them. False for none.
+    virtual bool ProvideHaze(Haze3D& out) const
+    {
+        (void)out;
+        return false;
+    }
 };
 
 }  // namespace Deki3D

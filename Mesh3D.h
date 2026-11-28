@@ -219,6 +219,24 @@ struct Material3D
     // uTextureArray, an image by its number: as many as it needs for one
     // read of whichever. uTextures' bit 6 says it is set. The GPU only.
     const Texture3D* shaderArray = nullptr;
+    // Whether the scene's haze (Haze3D) lays over it with distance. Off for
+    // what is the haze's own colour: a sky. The GPU only.
+    bool hazed = true;
+};
+
+/// Air between the eye and what it sees: far things fade into the haze's
+/// colour, which leans towards `sunColor` round the sun, as the sky at the
+/// horizon does. A backdrop gives it (MeshSourceComponent::ProvideHaze), so
+/// far ground fades into the sky behind it. The GPU only: worked out at each
+/// corner, laid over each pixel with one blend.
+struct Haze3D
+{
+    /// How much a unit of distance thickens it: ln 2 over the distance at
+    /// which half of a thing shows. 0 is no haze.
+    float density = 0.0f;
+    Deki::Vector3 color = Deki::Vector3(0.7f, 0.8f, 0.9f);      // away from the sun, 0 to 1 a channel
+    Deki::Vector3 sunColor = Deki::Vector3(0.9f, 0.85f, 0.8f);  // towards it
+    Deki::Vector3 toward = Deki::Vector3(0.0f, 1.0f, 0.0f);     // towards the sun, a unit vector in the world
 };
 
 /// A range of the index buffer drawn with one material, like one draw call.

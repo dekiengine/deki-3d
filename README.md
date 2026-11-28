@@ -57,6 +57,11 @@ along its object's X axis, as in 2D.
   shadow too; a lookup compares depth over the four nearest texels, for a
   softened edge. The software rasteriser, and so a board, draws the light
   without shadows, and says so; point lights cast none yet.
+- Haze, GPU only: a backdrop such as deki-sky's Sky gives the scene its haze
+  (`MeshSourceComponent::ProvideHaze`, `Haze3D`), and far meshes fade into
+  the sky's colour at the horizon, warmer towards the sun. It is worked out
+  at each corner and laid over each pixel with one blend, the meshes' own
+  shaders included; a material with `hazed` off (the sky) keeps its colour.
 
 A scene saved with Mesh3DSettings' old light (`lightYaw`, `lightPitch`,
 `ambient`) opens with two Lights in its place on the same object, an Ambient

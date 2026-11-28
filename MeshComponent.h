@@ -102,6 +102,9 @@ public:
     /// Whether a MeshSourceComponent on the same object makes a backdrop
     /// (MeshSourceComponent::IsBackdrop).
     bool IsBackdrop() const;
+    /// The haze a MeshSourceComponent on the same object gives the scene
+    /// (MeshSourceComponent::ProvideHaze); false for none.
+    bool ProvideHaze(Deki3D::Haze3D& out) const;
 
     /// Returns false, so the 2D path draws nothing: Mesh3DPass rasterises the
     /// mesh instead. The component derives from RendererComponent because that

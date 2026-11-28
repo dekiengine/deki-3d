@@ -291,6 +291,17 @@ void Mesh3DPass::Start(const Deki::Object* sceneObject)
     m_Config.vertexSnap = cam3d.vertexSnap;
 
     GatherLights(sceneObject);
+    // The haze a backdrop gives the scene: a sky's horizon colour.
+    m_Config.haze = Haze3D{};
+    m_Config.eye = eye;
+    if (const MeshComponent* backdrop =
+            FindInScene<MeshComponent>(sceneObject, [](const MeshComponent& mesh) { return mesh.IsBackdrop(); }))
+    {
+        if (!backdrop->ProvideHaze(m_Config.haze))
+        {
+            m_Config.haze = Haze3D{};
+        }
+    }
     PlanShadows(sceneObject);
     // Only when each frame starts from a clear: a frame kept from the last
     // one must be whole in the buffer, not partly on the GPU.

@@ -121,6 +121,11 @@ struct RasterConfig
     ShadowMap shadows[kMaxShadows];
     int shadowCount = 0;
 
+    /// The scene's haze, and where the eye is, in the world, to measure it
+    /// from. The GPU only; Mesh3DPass sets the scene's.
+    Haze3D haze;
+    Deki::Vector3 eye;
+
     RasterConfig()
     {
         lights[0].color = Deki::Vector3(0.75f, 0.75f, 0.75f);

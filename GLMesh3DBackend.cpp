@@ -245,6 +245,7 @@ public:
         GLint lightColor[RasterConfig::kMaxLights], lightCone[RasterConfig::kMaxLights];
         GLint picture[9];
         GLint textures, shaderTexture[Material3D::kShaderTextures], shaderArray;
+        GLint haze, hazeSun, hazeToward, eye, hazed;
     };
     struct Program
     {
@@ -675,6 +676,11 @@ private:
         program.u.shadowMap0 = at("uShadowMap0");
         program.u.shadowMap1 = at("uShadowMap1");
         program.u.textures = at("u.uTextures");
+        program.u.haze = at("u.uHaze");
+        program.u.hazeSun = at("u.uHazeSun");
+        program.u.hazeToward = at("u.uHazeToward");
+        program.u.eye = at("u.uEye");
+        program.u.hazed = at("u.uHazed");
         // Each sampler on its own unit, from the start: a colour and a shadow
         // sampler on one unit is an error at the first draw.
         m_GL.UseProgram(program.id);
@@ -995,6 +1001,7 @@ void GLMesh3DBackend::DrawShadowCaster(int slot, const Mesh3D& mesh, const Mater
         gl.Uniform3f(u.params, material.shaderParams.x, material.shaderParams.y, material.shaderParams.z);
         gl.Uniform1i(u.alphaTest, material.alphaTest ? 1 : 0);
         gl.Uniform1f(u.opacity, 1.0f);
+        gl.Uniform1i(u.hazed, 0);  // a shadow is depth alone
         const Texture3D* tex = material.texture;
         if (tex && tex->Valid() && material.alphaTest)
         {
@@ -1319,6 +1326,11 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
             gl.Uniform1i(u.snap, m_Config.vertexSnap ? 1 : 0);
             gl.Uniform2f(u.viewport, static_cast<float>(m_Width), static_cast<float>(m_Height));
             gl.Uniform1f(u.time, m_Time);
+            const Haze3D& haze = m_Config.haze;
+            gl.Uniform4f(u.haze, haze.color.x, haze.color.y, haze.color.z, haze.density);
+            gl.Uniform3f(u.hazeSun, haze.sunColor.x, haze.sunColor.y, haze.sunColor.z);
+            gl.Uniform3f(u.hazeToward, haze.toward.x, haze.toward.y, haze.toward.z);
+            gl.Uniform3f(u.eye, m_Config.eye.x, m_Config.eye.y, m_Config.eye.z);
             if (program.readsTime)
             {
                 // A shader that reads the time moves on its own.
@@ -1342,6 +1354,7 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
         gl.Uniform3f(u.params, material.shaderParams.x, material.shaderParams.y, material.shaderParams.z);
         gl.Uniform1i(u.shading, static_cast<GLint>(material.shading));
         gl.Uniform1i(u.alphaTest, material.alphaTest ? 1 : 0);
+        gl.Uniform1i(u.hazed, material.hazed ? 1 : 0);
         // A material laid over what is drawn already: blended, its colour
         // already multiplied by how much of it shows, and writing no depth.
         const bool laidOver = material.opacity < 1.0f;

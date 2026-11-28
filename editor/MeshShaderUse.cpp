@@ -62,6 +62,15 @@ uniform float uOpacity;          // 1 solid; below 1, how much shows of a materi
 // side of the image.
 uniform float4 uPicture[9];
 uniform int uTextures;           // which of uTexture1 to uTexture6 the material gives: bit 0 uTexture1; bit 6 uTextureArray
+// The scene's haze (Mesh3D.h's Haze3D): its colour away from the sun (rgb)
+// and how much a unit of distance thickens it (a, 0 for none); its colour
+// towards the sun; towards the sun; the eye, in the world; and whether the
+// material takes it (0 for a sky).
+uniform float4 uHaze;
+uniform float3 uHazeSun;
+uniform float3 uHazeToward;
+uniform float3 uEye;
+uniform int uHazed;
 
 Texture2D uTexture;
 SamplerState uTextureSampler;
@@ -268,6 +277,9 @@ struct Varyings
     // pixel; `light` holds the rest.
     [[vk::location(6)]] float3 shaded0 : TEXCOORD5;
     [[vk::location(7)]] float3 shaded1 : TEXCOORD6;
+    // The haze between the eye and the vertex: its colour times how much of
+    // it there is (rgb), and how much (a).
+    [[vk::location(8)]] float4 haze : TEXCOORD7;
 };
 
 Varyings VertexMain(VertexIn v)
@@ -300,6 +312,20 @@ Varyings VertexMain(VertexIn v)
             n /= len;
         }
         LightParts(o.position, n, o.light, o.shaded0, o.shaded1);
+    }
+
+    // The haze: thicker with distance, leaning to its sun colour round the
+    // sun. Per vertex, so a pixel pays one blend.
+    o.haze = float4(0.0, 0.0, 0.0, 0.0);
+    if (uHazed != 0 && uHaze.a > 0.0)
+    {
+        const float3 sight = o.position - uEye;
+        const float distance = length(sight);
+        const float amount = 1.0 - exp(-uHaze.a * distance);
+        float sunward = saturate(dot(sight, uHazeToward) / max(distance, 1e-6));
+        sunward *= sunward;
+        sunward *= sunward;
+        o.haze = float4(lerp(uHaze.rgb, uHazeSun, sunward) * amount, amount);
     }
 
     // Affine texturing: interpolating uv*w and w perspective-correctly, then
@@ -421,12 +447,13 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
     f.shadow = shadow;
     f.position = i.position;
     f.pixel = i.clip.xy;
-    // Solid unless the material is laid over what is drawn already; then its
-    // colour comes already multiplied by how much of it shows.
-    return float4(Shade(f).rgb * uOpacity, uOpacity);
+    const float3 shaded = Shade(f).rgb;
 #else
-    return float4(base.rgb * uOpacity, uOpacity);
+    const float3 shaded = base.rgb;
 #endif
+    // The haze over it; solid unless the material is laid over what is
+    // drawn already, its colour then already multiplied by how much shows.
+    return float4((shaded * (1.0 - i.haze.a) + i.haze.rgb) * uOpacity, uOpacity);
 }
 )";
 

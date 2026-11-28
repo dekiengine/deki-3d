@@ -685,6 +685,45 @@ float4 Shade(Fragment f)
     EXPECT_EQ(centre[2], 0);
 }
 
+// The scene's haze lays over a mesh by its distance from the eye, half of
+// it at the distance the density gives half to; a material that is not
+// hazed (a sky) and a scene without haze draw as before.
+TEST(GLBackend, HazeFadesAMeshByItsDistance)
+{
+    REQUIRE_GPU(gpu);
+    Cube cube = MakeCube();
+    Material3D material;
+    material.shading = ShadingModel::Unlit;
+    const View view = CornerView(0.3f);
+    const size_t centre = static_cast<size_t>(kSize / 2) * kSize + kSize / 2;
+
+    RasterConfig config;
+    const auto clear = Draw(*gpu.backend, cube.mesh, material, view, Deki::ColorFormat::ARGB8888, config);
+    int plain[3];
+    ReadPixel(clear, Deki::ColorFormat::ARGB8888, centre, plain);
+
+    // The cube's near corner is about 3.6 from the eye, its middle 4.8.
+    config.eye = Deki::Vector3(2.6f, 2.2f, 3.4f);
+    config.haze.density = 0.6931472f / 4.8f;
+    config.haze.color = Deki::Vector3(1.0f, 0.0f, 1.0f);
+    config.haze.sunColor = config.haze.color;
+    const auto hazed = Draw(*gpu.backend, cube.mesh, material, view, Deki::ColorFormat::ARGB8888, config);
+    int seen[3];
+    ReadPixel(hazed, Deki::ColorFormat::ARGB8888, centre, seen);
+    // About half the haze's magenta: red and blue up, green down.
+    EXPECT_GT(seen[0], plain[0] / 2 + 80);
+    EXPECT_LT(seen[1], plain[1] * 3 / 4);
+    EXPECT_GT(seen[2], plain[2] / 2 + 80);
+
+    material.hazed = false;
+    const auto sky = Draw(*gpu.backend, cube.mesh, material, view, Deki::ColorFormat::ARGB8888, config);
+    int unhazed[3];
+    ReadPixel(sky, Deki::ColorFormat::ARGB8888, centre, unhazed);
+    EXPECT_EQ(unhazed[0], plain[0]);
+    EXPECT_EQ(unhazed[1], plain[1]);
+    EXPECT_EQ(unhazed[2], plain[2]);
+}
+
 // A material's shader textures reach its shader as uTexture1 to uTexture6,
 // and uTextures says which it was given.
 TEST(GLBackend, AShaderReadsItsMaterialsOwnTextures)

@@ -18,6 +18,11 @@ alongside one that has them.
 - **Profiling scopes** on the mesh pass's stages (start, lights, shadows,
   each mesh, impostors, the end of the frame): the editor Profiler's Timeline
   shows them, and the GPU lane beside them.
+- **Haze.** A backdrop gives the scene its haze (`ProvideHaze`, `Haze3D`):
+  on the GPU far meshes fade into its colours, worked out at each corner and
+  laid over each pixel with one blend, in custom shaders too. A material
+  with `hazed` off keeps its colour. Custom shaders compiled before this
+  draw without haze until they are compiled again.
 - **Backdrops.** A `MeshSourceComponent` whose `IsBackdrop()` says so, as
   deki-sky's Sky does, is drawn after the other meshes of its batch, so a
   GPU skips its pixels they hide, and it casts no shadows.
