@@ -81,6 +81,10 @@ alongside one that has them.
   impostor's picture comes in this way.
 
 ### Changed
+- **No shadow reads without shadow maps.** How many shadow maps a frame has
+  is written into each material's program, so with none no program carries
+  the shadow reads (`uShadowMaps`). On the Anbernic RG40XX H (Mali-G31) the
+  Terrain's ground is about 10% of a frame cheaper.
 - **Each material draws with a program made for it.** The shading model,
   whether the mesh has normals and the texture's kind are written into the
   program as numbers, the first time a material with those values draws, and

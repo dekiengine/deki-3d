@@ -46,7 +46,9 @@ namespace
 // made for the values a material has, written into its text (FixUniform),
 // so the GPU's compiler leaves out the code for the others: the branches it
 // would otherwise carry cost registers and time, a quarter of the Terrain
-// package's ground on a Mali-G31.
+// package's ground on a Mali-G31. So is how many shadow maps the frame has:
+// with none, no program carries the shadow reads, which hold registers and
+// time on a small GPU even where they are never taken.
 // ---------------------------------------------------------------------------
 
 #include "GLMesh3DBuiltinShader.inl"
@@ -240,7 +242,7 @@ public:
     {
         GLint mvp, model, normalMatrix, ambient, lightCount, shading, hasNormals, affine, snap, viewport;
         GLint texture, texMode, alphaTest, tint, opacity, time, params, color;
-        GLint shadowMatrix0, shadowMatrix1, shadowBias, shadowMap0, shadowMap1;
+        GLint shadowMatrix0, shadowMatrix1, shadowBias, shadowMap0, shadowMap1, shadowMaps;
         GLint lightPosition[RasterConfig::kMaxLights], lightDirection[RasterConfig::kMaxLights];
         GLint lightColor[RasterConfig::kMaxLights], lightCone[RasterConfig::kMaxLights];
         GLint picture[9];
@@ -264,12 +266,13 @@ public:
         bool cutout = false;  // the alpha test (MeshShaderUse.h): the version with the discard
         uint8_t shading = 0;  // ShadingModel
         bool hasNormals = false;
-        uint8_t texMode = 0;  // TexModeOf
+        uint8_t texMode = 0;     // TexModeOf
+        uint8_t shadowMaps = 0;  // the frame's shadow maps (RasterConfig::shadowCount)
 
         uint32_t Key() const
         {
             return (cutout ? 1u : 0u) | static_cast<uint32_t>(shading & 3u) << 1 | (hasNormals ? 1u : 0u) << 3 |
-                   static_cast<uint32_t>(texMode & 7u) << 4;
+                   static_cast<uint32_t>(texMode & 7u) << 4 | static_cast<uint32_t>(shadowMaps & 3u) << 7;
         }
     };
 
@@ -622,6 +625,9 @@ private:
                 FixUniform(*text, "uShading", variant->shading);
                 FixUniform(*text, "uHasNormals", variant->hasNormals ? 1 : 0);
                 FixUniform(*text, "uTexMode", variant->texMode);
+                FixUniform(*text, "uShadowMaps", variant->shadowMaps);
+                // Not uTextures: with it written in, the Mali-G31's driver
+                // (r20p0) faults on the ground's program, reading address 0.
             }
         }
 
@@ -675,6 +681,7 @@ private:
         program.u.shadowBias = at("u.uShadowBias");
         program.u.shadowMap0 = at("uShadowMap0");
         program.u.shadowMap1 = at("uShadowMap1");
+        program.u.shadowMaps = at("u.uShadowMaps");
         program.u.textures = at("u.uTextures");
         program.u.haze = at("u.uHaze");
         program.u.hazeSun = at("u.uHazeSun");
@@ -1296,6 +1303,7 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
         variant.shading = static_cast<uint8_t>(material.shading);
         variant.hasNormals = m_HasNormals;
         variant.texMode = static_cast<uint8_t>(TexModeOf(material));
+        variant.shadowMaps = static_cast<uint8_t>(std::min(std::max(m_Config.shadowCount, 0), 2));
         const GLDevice::Program& program = m_Device.ProgramFor(material.shader, variant);
         const GLDevice::Uniforms& u = program.u;
         if (m_Program != &program)
@@ -1319,6 +1327,8 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
             }
             gl.Uniform1i(u.shadowMap0, 1);
             gl.Uniform1i(u.shadowMap1, 2);
+            // Written into a variant's text; set for a program made without one.
+            gl.Uniform1i(u.shadowMaps, m_Config.shadowCount);
             gl.UniformMatrix4fv(u.shadowMatrix0, 1, gl::kTrue, &m_Config.shadows[0].viewProjection.m[0][0]);
             gl.UniformMatrix4fv(u.shadowMatrix1, 1, gl::kTrue, &m_Config.shadows[1].viewProjection.m[0][0]);
             gl.Uniform2f(u.shadowBias, m_Config.shadows[0].bias, m_Config.shadows[1].bias);

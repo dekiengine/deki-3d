@@ -42,6 +42,7 @@ uniform float4x4 uShadowMatrix0;
 uniform float4x4 uShadowMatrix1;
 uniform float2 uShadowBias;
 uniform int uShading;            // ShadingModel: 0 unlit, 1 vertex lit, 2 flat
+uniform int uShadowMaps;         // how many shadow maps the lights cast into this frame, 0 for none
 uniform int uHasNormals;
 uniform int uAffine;             // texturing without perspective correction
 uniform int uSnap;               // projected vertices on whole pixels
@@ -174,15 +175,17 @@ void LightParts(float3 position, float3 normal, out float3 open, out float3 shad
 }
 
 // How much of shadow map 1's and 2's light reaches `position`, for each
-// whose light falls here at all; 1 for one whose light does not.
+// whose light falls here at all; 1 for one whose light does not. With no
+// shadow maps (uShadowMaps written into the program as 0), none of this is
+// in it: on a small GPU the shadow reads cost registers even when untaken.
 float2 ShadowsAt(float3 shaded0, float3 shaded1, float3 position)
 {
     float2 reach = float2(1.0, 1.0);
-    if (any(shaded0 > 0.0))
+    if (uShadowMaps > 0 && any(shaded0 > 0.0))
     {
         reach.x = ShadowAt(1, position);
     }
-    if (any(shaded1 > 0.0))
+    if (uShadowMaps > 1 && any(shaded1 > 0.0))
     {
         reach.y = ShadowAt(2, position);
     }
