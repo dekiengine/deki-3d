@@ -34,6 +34,68 @@ namespace Deki3D
 {
 namespace
 {
+
+/// What a shadow map holds, as one number (FNV-1a over what makes it): 0
+/// when part of it is not tracked and may change every frame.
+class ShadowKey
+{
+public:
+    void Add(const void* bytes, size_t count)
+    {
+        const uint8_t* b = static_cast<const uint8_t*>(bytes);
+        for (size_t i = 0; i < count; ++i)
+        {
+            m_Hash = (m_Hash ^ b[i]) * 1099511628211ull;
+        }
+        m_Hash = (m_Hash ^ count) * 1099511628211ull;
+    }
+
+    /// A caster's geometry as drawn and its materials.
+    void Add(const Mesh3D& mesh, const Material3D* materials, size_t materialCount)
+    {
+        if (mesh.revision == 0)
+        {
+            m_Tracked = false;
+        }
+        const Mesh3D* at = &mesh;
+        Add(&at, sizeof(at));
+        Add(&mesh.revision, sizeof(mesh.revision));
+        // The pieces in any order: a depth map is the same whichever is
+        // drawn first.
+        uint64_t pieces = 0;
+        for (uint16_t s = 0; s < mesh.submeshCount; ++s)
+        {
+            const Submesh3D& sub = mesh.submeshes[s];
+            uint64_t piece = (static_cast<uint64_t>(sub.firstIndex) * 0x9E3779B97F4A7C15ull) ^
+                             (static_cast<uint64_t>(sub.indexCount) * 0xC2B2AE3D27D4EB4Full) ^ sub.materialIndex;
+            piece ^= piece >> 29;
+            pieces += piece * 0xBF58476D1CE4E5B9ull;
+        }
+        Add(&pieces, sizeof(pieces));
+        for (size_t m = 0; m < materialCount; ++m)
+        {
+            const Material3D& material = materials[m];
+            Add(&material.shader, sizeof(material.shader));
+            Add(&material.alphaTest, sizeof(material.alphaTest));
+            if (material.alphaTest && material.texture)
+            {
+                if (material.texture->revision == 0)
+                {
+                    m_Tracked = false;
+                }
+                Add(&material.texture, sizeof(material.texture));
+                Add(&material.texture->revision, sizeof(material.texture->revision));
+            }
+        }
+    }
+
+    uint64_t Value() const { return !m_Tracked ? 0 : (m_Hash != 0 ? m_Hash : 1); }
+
+private:
+    uint64_t m_Hash = 14695981039346656037ull;
+    bool m_Tracked = true;
+};
+
 constexpr float kPi = 3.14159265358979323846f;
 
 // An impostor's picture starts to come in over its mesh while the mesh is
@@ -402,15 +464,34 @@ void Mesh3DPass::PlanShadows(const Deki::Object* sceneObject)
         const Deki::Vector3 dir = light.direction.Normalized();
         const Deki::Vector3 up =
             std::fabs(dir.y) > 0.99f ? Deki::Vector3(0.0f, 0.0f, 1.0f) : Deki::Vector3(0.0f, 1.0f, 0.0f);
+        ShadowView& last = m_ShadowViews[m_Config.shadowCount];
         if (light.kind == Light3D::Kind::Directional)
         {
             // The sun's view of a box holding every caster, from beyond it.
-            const Deki::Vector3 eye = centre - dir * (radius * 2.0f);
-            map.viewProjection =
-                Mul(Ortho(-radius, radius, -radius, radius, radius * 0.5f, radius * 3.5f), LookAt(eye, centre, up));
+            // As it was while the sun has turned less than a quarter of a
+            // degree and the box is the same: the map then need not be drawn
+            // again (DrawShadows).
+            constexpr float kTurn = 0.99999f;  // cos(0.256 degrees)
+            const float moved = (centre - last.centre).Length() + std::fabs(radius - last.radius);
+            if (last.valid && dir.Dot(last.direction) > kTurn && moved <= radius * 1e-4f)
+            {
+                map.viewProjection = last.viewProjection;
+            }
+            else
+            {
+                const Deki::Vector3 eye = centre - dir * (radius * 2.0f);
+                map.viewProjection =
+                    Mul(Ortho(-radius, radius, -radius, radius, radius * 0.5f, radius * 3.5f), LookAt(eye, centre, up));
+                last.valid = true;
+                last.direction = dir;
+                last.centre = centre;
+                last.radius = radius;
+                last.viewProjection = map.viewProjection;
+            }
         }
         else
         {
+            last.valid = false;
             // The spot's own view, as wide as its cone, out to its range.
             const float cone = 2.0f * std::acos(std::min(std::max(light.cosOuter, -1.0f), 1.0f)) + 0.05f;
             map.viewProjection =
@@ -443,17 +524,45 @@ void Mesh3DPass::DrawShadows()
     }
     for (int slot = 0; slot < m_Config.shadowCount; ++slot)
     {
-        for (const Caster& caster : m_Casters)
+        // Left out where outside the light's view; as detailed as the camera
+        // sees it, so shadows follow what is seen. Without parts, the whole
+        // mesh, as fine as it comes.
+        const auto seen = [&](const Caster& caster)
         {
-            // Left out where outside the light's view; as detailed as the
-            // camera sees it, so shadows follow what is seen. Without parts,
-            // the whole mesh, as fine as it comes.
             MeshView view;
             view.toClip = Mul(m_Config.shadows[slot].viewProjection, caster.model);
             view.eye = InObjectSpace(caster.object, m_Eye);
             view.pixelsAtOne = m_PixelsAtOne;
             constexpr float kFinest = 1e6f;
-            const Mesh3D* geometry = caster.mesh->ResolveSeen(view, kFinest);
+            return caster.mesh->ResolveSeen(view, kFinest);
+        };
+        // What the map would hold: the light's view, and each caster as it
+        // is drawn into it. The same as a frame before, and the backend still
+        // has that map, nothing is drawn: a still scene's shadows cost
+        // nothing after the first frame.
+        ShadowKey key;
+        key.Add(&m_Config.shadows[slot].viewProjection, sizeof(Deki::Mat4));
+        key.Add(&m_Config.shadows[slot].resolution, sizeof(int));
+        for (const Caster& caster : m_Casters)
+        {
+            key.Add(&caster.object, sizeof(caster.object));
+            key.Add(&caster.model, sizeof(Deki::Mat4));
+            const Mesh3D* geometry = seen(caster);
+            if (!geometry)
+            {
+                key.Add(nullptr, 0);
+                continue;
+            }
+            BuildMaterials(*caster.mesh, ShadingModel::Unlit);
+            key.Add(*geometry, m_Materials.data(), m_Materials.size());
+        }
+        if (m_Backend->KeepsShadowMap(slot, key.Value()))
+        {
+            continue;
+        }
+        for (const Caster& caster : m_Casters)
+        {
+            const Mesh3D* geometry = seen(caster);
             if (!geometry)
             {
                 continue;

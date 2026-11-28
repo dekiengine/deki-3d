@@ -867,6 +867,7 @@ void GLMesh3DBackend::ReleaseShadowMaps()
         }
         m_ShadowFramebuffer[i] = m_ShadowTexture[i] = 0;
         m_ShadowSize[i] = 0;
+        m_ShadowKey[i] = 0;
     }
 }
 
@@ -876,6 +877,7 @@ bool GLMesh3DBackend::EnsureShadowMap(int slot, int size)
     {
         return true;
     }
+    m_ShadowKey[slot] = 0;
     const GL& gl = m_Device.gl();
     if (!m_ShadowTexture[slot])
     {
@@ -927,6 +929,36 @@ void GLMesh3DBackend::BindShadowMaps()
         gl.BindTexture(gl::TEXTURE_2D, m_ShadowTexture[i]);
     }
     gl.ActiveTexture(gl::TEXTURE0);
+}
+
+bool GLMesh3DBackend::KeepsShadowMap(int slot, uint64_t key)
+{
+    if (!m_Ready || slot < 0 || slot >= m_Config.shadowCount || !m_Device.MakeCurrent())
+    {
+        return false;
+    }
+    const int size = std::min(std::max(m_Config.shadows[slot].resolution, 16), 8192);
+    if (key != 0 && m_ShadowKey[slot] == key && m_ShadowTexture[slot] && m_ShadowSize[slot] == size)
+    {
+        m_ShadowCleared[slot] = true;
+        return true;
+    }
+    if (!EnsureShadowMap(slot, size))
+    {
+        return false;
+    }
+    // Empty now, so a map whose casters are all out of view is empty too.
+    Stage("3D shadows");
+    const GL& gl = m_Device.gl();
+    gl.BindFramebuffer(gl::FRAMEBUFFER, m_ShadowFramebuffer[slot]);
+    gl.Viewport(0, 0, size, size);
+    gl.Disable(gl::SCISSOR_TEST);
+    gl.DepthMask(gl::kTrue);
+    gl.SetClearDepth(1.0f);
+    gl.Clear(gl::DEPTH_BUFFER_BIT);
+    m_ShadowCleared[slot] = true;
+    m_ShadowKey[slot] = key;
+    return false;
 }
 
 void GLMesh3DBackend::DrawShadowCaster(int slot, const Mesh3D& mesh, const Material3D* materials,
@@ -993,6 +1025,11 @@ void GLMesh3DBackend::DrawShadowCaster(int slot, const Mesh3D& mesh, const Mater
         variant.texMode = material.alphaTest ? static_cast<uint8_t>(std::min(TexModeOf(material), 2)) : 0;
         const GLDevice::Program& program = m_Device.ProgramFor(material.shader, variant);
         const GLDevice::Uniforms& u = program.u;
+        if (program.readsTime)
+        {
+            // Its shader moves the caster with the time: drawn again each frame.
+            m_ShadowKey[slot] = 0;
+        }
         gl.UseProgram(program.id);
         gl.UniformMatrix4fv(u.mvp, 1, gl::kTrue, &mvp.m[0][0]);
         gl.UniformMatrix4fv(u.model, 1, gl::kTrue, &model.m[0][0]);

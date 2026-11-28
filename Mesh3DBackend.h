@@ -180,6 +180,18 @@ public:
     /// rasteriser does not.
     virtual bool DrawsShadows() const { return false; }
 
+    /// Called before the casters of shadow map `slot`, with what they make
+    /// it: `key` changes whenever the light's view or any caster does, 0 for
+    /// a map that may change every frame. True when the map still holds
+    /// what `key` says, drawn in an earlier frame: then nothing need be drawn
+    /// into it. Otherwise it is made empty, ready for DrawShadowCaster.
+    virtual bool KeepsShadowMap(int slot, uint64_t key)
+    {
+        (void)slot;
+        (void)key;
+        return false;
+    }
+
     /// Draws `mesh` into shadow map `slot` of the batch's config, depth only:
     /// a shadow caster as its light sees it. Called after BeginFrame and before
     /// its first DrawMesh, for each caster and each map; the maps then hold

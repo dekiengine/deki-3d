@@ -143,6 +143,16 @@ private:
         Deki::Mat4 model;
     };
     std::vector<Caster> m_Casters;
+    // Each shadow map's last view of the sun: kept while the sun turns less
+    // than a little and the casters' box is the same, so the map can be too.
+    struct ShadowView
+    {
+        bool valid = false;
+        Deki::Vector3 direction, centre;
+        float radius = 0.0f;
+        Deki::Mat4 viewProjection;
+    };
+    ShadowView m_ShadowViews[RasterConfig::kMaxShadows];
     // The batch's backdrops (MeshSourceComponent::IsBackdrop), drawn when it
     // ends. Kept across frames so their storage is reused; m_BackdropCount
     // are this batch's.

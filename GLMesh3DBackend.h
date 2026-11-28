@@ -60,6 +60,7 @@ public:
     /// Only when it reads back: into the presenter's frame, nothing.
     bool WritesBuffer() const override { return m_Presenter == nullptr; }
     bool DrawsShadows() const override { return true; }
+    bool KeepsShadowMap(int slot, uint64_t key) override;
     void DrawShadowCaster(int slot, const Mesh3D& mesh, const Material3D* materials, uint16_t materialCount,
                           const Deki::Mat4& model) override;
 
@@ -92,6 +93,9 @@ private:
     unsigned int m_ShadowTexture[RasterConfig::kMaxShadows] = {};
     int m_ShadowSize[RasterConfig::kMaxShadows] = {};
     bool m_ShadowCleared[RasterConfig::kMaxShadows] = {};  // in this batch's frame
+    // What each map holds (KeepsShadowMap's key): 0 for nothing that lasts,
+    // such as casters a shader moves with the time.
+    uint64_t m_ShadowKey[RasterConfig::kMaxShadows] = {};
     int32_t m_TargetWidth = 0;
     int32_t m_TargetHeight = 0;
 

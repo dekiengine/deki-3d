@@ -81,6 +81,13 @@ alongside one that has them.
   impostor's picture comes in this way.
 
 ### Changed
+- **Shadow maps are kept while nothing in them changes.** Each map is
+  drawn again only when the light's view or a caster changes (its place,
+  mesh, detail or materials; `Mesh3DBackend::KeepsShadowMap`), and the sun's
+  view stays as it was while the sun turns less than a quarter of a degree.
+  A still scene's shadows cost nothing after the first frame: on the
+  RG40XX H the terrain with sun shadows went from 40 to 60 fps. Casters a
+  shader moves with the time are drawn every frame.
 - **No shadow reads without shadow maps.** How many shadow maps a frame has
   is written into each material's program, so with none no program carries
   the shadow reads (`uShadowMaps`). On the Anbernic RG40XX H (Mali-G31) the
