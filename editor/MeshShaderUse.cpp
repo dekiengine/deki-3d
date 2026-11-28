@@ -58,6 +58,7 @@ uniform int uTexMode;            // 0 none, 1 colour texels, 2 coverage only (AL
 uniform int uAlphaTest;          // discard the texels the texture calls holes
 uniform float4 uTint;
 uniform float uOpacity;          // 1 solid; below 1, how much shows of a material laid over what is drawn already
+uniform int uLaidOver;           // the material is laid over (uOpacity below 1), written into the program: Shade's alpha counts
 // An impostor's card (Mesh3D.h's PictureBlend): three vectors for each of the
 // three pictures round the line of sight. [0] xy its corner of the image, zw
 // how far a texel moves for a whole depth; [1] the card's across and up in
@@ -79,6 +80,14 @@ uniform int uHazed;
 uniform int uCloudShade;
 uniform float3 uCloudPlace;
 uniform float2 uShadowClouded;   // 1 for a shadow map whose light is directional, which the clouds hold back
+// The weather on the surfaces (Mesh3D.h's Weather3D): written into the
+// program, 0 for none, 1 wet, 2 with snow; how wet (x), how much snow lies
+// (y), what a wet surface's light is multiplied by (z) and how much of a
+// surface settled snow covers (w); and snow's white, lifted by as much as
+// the wet darkens the light.
+uniform int uWeathered;
+uniform float4 uWeather;
+uniform float3 uSnowWhite;
 
 Texture2D uTexture;
 SamplerState uTextureSampler;
@@ -140,6 +149,66 @@ float CloudShadeAt(float3 position)
         return 1.0;
     }
     return uCloudShadeMap.SampleLevel(uCloudShadeMapSampler, position.xz * uCloudPlace.x + uCloudPlace.yz, 0.0).a;
+}
+
+// What the light on a lit surface is multiplied by in the weather: wet, it
+// soaks up more of it and is darker. The same everywhere, so it is laid on
+// the light, where it is worked out once a corner.
+float WetDarkening()
+{
+    return uWeathered == 0 ? 1.0 : uWeather.z;
+}
+
+// How far snow settles on a surface facing `normal` (unit, world space):
+// over 0 where it lies, up to about 60 degrees with a heavy fall, before
+// the surface's own grain has its say (WeatheredAlbedo).
+float SnowLevel(float3 normal)
+{
+    return uWeathered < 2 ? -8.0 : (normal.y - 1.0 + 0.5 * uWeather.y) * 8.0;
+}
+
+// The weather where a surface faces `normal` (unit, world space) at
+// `position`: x its SnowLevel; y how much of the sky's light a wet surface
+// mirrors there, more at a grazing angle (Fresnel), where it faces up and no
+// snow lies. Worked out once a corner: the sheen is laid over with the haze,
+// the snow level blended across (Fragment.weather).
+float2 WeatherAt(float3 normal, float3 position)
+{
+    if (uWeathered == 0)
+    {
+        return float2(-8.0, 0.0);
+    }
+    const float grazing = 1.0 - saturate(dot(normal, normalize(uEye - position)));
+    const float grazing2 = grazing * grazing;
+    const float mirror = 0.04 + 0.96 * grazing2 * grazing2 * grazing;
+    const float bare = 1.0 - saturate(uWeather.y * 3.0);
+    return float2(SnowLevel(normal), mirror * 0.6 * uWeather.x * bare * saturate(normal.y));
+}
+
+// WeatheredAlbedo for a shader that has the surface's grain at hand (0 to 1,
+// half way plain): the fewest sums a pixel can pay for snow.
+float3 SnowOn(float3 albedo, float level, float grain)
+{
+    if (uWeathered < 2)
+    {
+        return albedo;
+    }
+    return lerp(albedo, uSnowWhite, saturate(level + grain * 1.6 - 0.8) * uWeather.w);
+}
+
+// The colour `albedo` takes with snow settled as far as `level` says (a
+// SnowLevel: Fragment.weather from the corners, or a shader's own from a
+// finer normal): white where it lies, keeping a little of the surface's
+// grain, and lying first where the surface is pale, so its edge follows the
+// ground rather than the mesh. Lit by a light already darker where wet
+// (WetDarkening), so snow's own white is lifted to make up for it.
+float3 WeatheredAlbedo(float3 albedo, float level)
+{
+    if (uWeathered < 2)
+    {
+        return albedo;
+    }
+    return SnowOn(albedo, level, saturate(dot(albedo, float3(0.75, 1.5, 0.25))));
 }
 
 // The light reaching a surface at `position` facing `normal` (unit), world
@@ -276,6 +345,10 @@ struct Fragment
     // How much of the directional lights' light the clouds let through here
     // (CloudShadeAt): 1 without cloud shade. `light` has it in.
     float clouds;
+    // How much snow lies here (WeatherAt): a Shade lays it on its colour with
+    // WeatheredAlbedo; `base` and `albedo` are without it. `light` is already
+    // darker where wet, and the wet sheen is laid over with the haze.
+    float weather;
 };
 )";
 
@@ -339,6 +412,8 @@ struct Varyings
     // A vertex lit mesh's light from the directional lights that cast no
     // shadows, held back per pixel by the clouds' shade.
     [[vk::location(9)]] float3 sun : TEXCOORD8;
+    // How much snow lies at the corners (WeatherAt).
+    [[vk::location(10)]] float weather : TEXCOORD9;
 };
 
 Varyings VertexMain(VertexIn v)
@@ -363,6 +438,15 @@ Varyings VertexMain(VertexIn v)
     o.shaded0 = float3(0.0, 0.0, 0.0);
     o.shaded1 = float3(0.0, 0.0, 0.0);
     o.sun = float3(0.0, 0.0, 0.0);
+    o.weather = -8.0;
+    float sheen = 0.0;
+    if (uWeathered != 0 && uShading != 0)
+    {
+        const float normalLen = length(o.normal);
+        const float2 weather = WeatherAt(normalLen > 0.0 ? o.normal / normalLen : float3(0.0, 1.0, 0.0), o.position);
+        o.weather = weather.x;
+        sheen = weather.y;
+    }
     if (uShading == 1 && uHasNormals != 0)
     {
         float3 n = o.normal;
@@ -372,6 +456,12 @@ Varyings VertexMain(VertexIn v)
             n /= len;
         }
         LightPieces(o.position, n, o.light, o.sun, o.shaded0, o.shaded1);
+        // Wet, a surface soaks up more of the light.
+        const float dark = WetDarkening();
+        o.light *= dark;
+        o.sun *= dark;
+        o.shaded0 *= dark;
+        o.shaded1 *= dark;
     }
 
     // The haze: thicker with distance, leaning to its sun colour round the
@@ -387,6 +477,9 @@ Varyings VertexMain(VertexIn v)
         sunward *= sunward;
         o.haze = float4(lerp(uHaze.rgb, uHazeSun, sunward) * amount, amount);
     }
+    // A wet surface's sheen, laid over with the haze: a pixel pays nothing
+    // more for it.
+    o.haze.rgb += uAmbient * (sheen * (1.0 - o.haze.a));
 
     // Affine texturing: interpolating uv*w and w perspective-correctly, then
     // dividing, leaves uv interpolated linearly across the screen.
@@ -499,7 +592,29 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
         shadow = ShadowsAtUnder(clouds, i.shaded0, i.shaded1, i.position);
         light = min(i.light + i.sun * clouds + i.shaded0 * shadow.x + i.shaded1 * shadow.y, 2.0);
     }
-    float4 base = float4(colour.rgb * light, 1.0);
+    // The weather on a lit surface: snow from the corners, the light already
+    // darker where wet and the sheen in the haze; for a picture or a flat
+    // face, all from the surface it shows, here. A shader with a Shade of
+    // its own lays the snow on its own colour (WeatheredAlbedo), so it is
+    // not paid for twice: f.base and f.albedo are without it.
+    float3 sheen = float3(0.0, 0.0, 0.0);
+    float weather = i.weather;
+    if (uWeathered != 0 && uShading != 0)
+    {
+        if (uTexMode >= 3 || uShading == 2 || uHasNormals == 0)
+        {
+            const float3 shows = uTexMode >= 3 ? pictured : face;
+            const float showsLen = length(shows);
+            const float2 here = WeatherAt(showsLen > 0.0 ? shows / showsLen : float3(0.0, 1.0, 0.0), i.position);
+            weather = here.x;
+            sheen = uAmbient * here.y;
+            light *= WetDarkening();
+        }
+#ifndef DEKI_SHADE
+        colour.rgb = WeatheredAlbedo(colour.rgb, weather);
+#endif
+    }
+    float4 base = float4(colour.rgb * light + sheen, 1.0);
 
 #ifdef DEKI_SHADE
     Fragment f;
@@ -518,13 +633,24 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
     f.position = i.position;
     f.pixel = i.clip.xy;
     f.clouds = clouds;
-    const float3 shaded = Shade(f).rgb;
+    f.weather = weather;
+    const float4 shadedShows = Shade(f);
+    const float3 shaded = shadedShows.rgb;
+    // A material laid over what is drawn already shows as much of each
+    // pixel as Shade's alpha says, times its opacity: a soft round flake, a
+    // streak fading at its ends. A solid one ignores it.
+    // Only in a program made for one: in a solid one the alpha would hold a
+    // register for nothing, which on a small GPU can halve a heavy shader's
+    // speed.
+    const float shows = uLaidOver != 0 ? saturate(shadedShows.a) : 1.0;
 #else
     const float3 shaded = base.rgb;
+    const float shows = 1.0;
 #endif
     // The haze over it; solid unless the material is laid over what is
     // drawn already, its colour then already multiplied by how much shows.
-    return float4((shaded * (1.0 - i.haze.a) + i.haze.rgb) * uOpacity, uOpacity);
+    const float opacity = uOpacity * shows;
+    return float4((shaded * (1.0 - i.haze.a) + i.haze.rgb) * opacity, opacity);
 }
 )";
 

@@ -368,6 +368,10 @@ void Mesh3DPass::Start(const Deki::Object* sceneObject)
         {
             m_Config.clouds = CloudShade3D{};
         }
+        if (!backdrop->ProvideWeather(m_Config.weather))
+        {
+            m_Config.weather = Weather3D{};
+        }
     }
     PlanShadows(sceneObject);
     // Only when each frame starts from a clear: a frame kept from the last

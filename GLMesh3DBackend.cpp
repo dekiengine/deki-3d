@@ -249,6 +249,7 @@ public:
         GLint textures, shaderTexture[Material3D::kShaderTextures], shaderArray;
         GLint haze, hazeSun, hazeToward, eye, hazed;
         GLint cloudShade, cloudPlace, cloudMap, shadowClouded;
+        GLint weathered, weather, snowWhite, laidOver;
     };
     struct Program
     {
@@ -270,12 +271,15 @@ public:
         uint8_t texMode = 0;     // TexModeOf
         uint8_t shadowMaps = 0;  // the frame's shadow maps (RasterConfig::shadowCount)
         bool cloudShade = false;  // the frame has the clouds' shade (RasterConfig::clouds)
+        uint8_t weathered = 0;    // the surfaces' weather (RasterConfig::weather): 0 none, 1 wet, 2 with snow
+        bool laidOver = false;    // the material is laid over what is drawn already (Material3D::opacity)
 
         uint32_t Key() const
         {
             return (cutout ? 1u : 0u) | static_cast<uint32_t>(shading & 3u) << 1 | (hasNormals ? 1u : 0u) << 3 |
                    static_cast<uint32_t>(texMode & 7u) << 4 | static_cast<uint32_t>(shadowMaps & 3u) << 7 |
-                   (cloudShade ? 1u : 0u) << 9;
+                   (cloudShade ? 1u : 0u) << 9 | static_cast<uint32_t>(weathered & 3u) << 10 |
+                   (laidOver ? 1u : 0u) << 12;
         }
     };
 
@@ -287,7 +291,10 @@ public:
     {
         if (shader)
         {
-            const uint64_t key = static_cast<uint64_t>(shader->Revision()) << 8 | variant.Key();
+            // The revision past all of the variant's 32 bits: shifted less, a
+            // variant's high bits fell on the revision's and one shader drew
+            // with another's program.
+            const uint64_t key = static_cast<uint64_t>(shader->Revision()) << 32 | variant.Key();
             auto [it, fresh] = m_Custom.try_emplace(key);
             if (fresh)
             {
@@ -632,6 +639,8 @@ private:
                 FixUniform(*text, "uTexMode", variant->texMode);
                 FixUniform(*text, "uShadowMaps", variant->shadowMaps);
                 FixUniform(*text, "uCloudShade", variant->cloudShade ? 1 : 0);
+                FixUniform(*text, "uWeathered", variant->weathered);
+                FixUniform(*text, "uLaidOver", variant->laidOver ? 1 : 0);
                 // Not uTextures: with it written in, the Mali-G31's driver
                 // (r20p0) faults on the ground's program, reading address 0.
             }
@@ -683,6 +692,7 @@ private:
         program.u.params = at("u.uParams");
         program.u.color = at("u.uColor");
         program.u.opacity = at("u.uOpacity");
+        program.u.laidOver = at("u.uLaidOver");
         program.u.shadowMatrix0 = at("u.uShadowMatrix0");
         program.u.shadowMatrix1 = at("u.uShadowMatrix1");
         program.u.shadowBias = at("u.uShadowBias");
@@ -698,6 +708,9 @@ private:
         program.u.cloudShade = at("u.uCloudShade");
         program.u.cloudPlace = at("u.uCloudPlace");
         program.u.shadowClouded = at("u.uShadowClouded");
+        program.u.weathered = at("u.uWeathered");
+        program.u.weather = at("u.uWeather");
+        program.u.snowWhite = at("u.uSnowWhite");
         program.u.cloudMap = at("uCloudShadeMap");
         // Each sampler on its own unit, from the start: a colour and a shadow
         // sampler on one unit is an error at the first draw.
@@ -830,7 +843,7 @@ private:
     Program m_BuiltinCutout;
     // By Variant::Key; one that did not build keeps id 0.
     std::unordered_map<uint32_t, Program> m_BuiltinVariants;
-    // By shader revision and variant (the revision shifted past the key);
+    // By shader revision and variant (the revision shifted past the key's 32 bits);
     // one that did not build keeps id 0.
     std::unordered_map<uint64_t, Program> m_Custom;
     GLuint m_VertexArray = 0;
@@ -1354,9 +1367,12 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
         variant.shading = static_cast<uint8_t>(material.shading);
         variant.hasNormals = m_HasNormals;
         variant.texMode = static_cast<uint8_t>(TexModeOf(material));
+        variant.laidOver = material.opacity < 1.0f;
         variant.shadowMaps = static_cast<uint8_t>(std::min(std::max(m_Config.shadowCount, 0), 2));
         const CloudShade3D& clouds = m_Config.clouds;
         variant.cloudShade = clouds.map && clouds.map->Valid() && clouds.perMetre > 0.0f;
+        const Weather3D& weather = m_Config.weather;
+        variant.weathered = weather.snow > 0.0f ? 2 : (weather.wet > 0.0f ? 1 : 0);
         const GLDevice::Program& program = m_Device.ProgramFor(material.shader, variant);
         const GLDevice::Uniforms& u = program.u;
         if (m_Program != &program)
@@ -1397,6 +1413,15 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
             gl.Uniform3f(u.eye, m_Config.eye.x, m_Config.eye.y, m_Config.eye.z);
             // Written into a variant's text; set for a program made without one.
             gl.Uniform1i(u.cloudShade, variant.cloudShade ? 1 : 0);
+            gl.Uniform1i(u.weathered, variant.weathered);
+            {
+                // What the shader would otherwise work out for every pixel.
+                const float wet = std::min(std::max(weather.wet, 0.0f), 1.0f);
+                const float snow = std::min(std::max(weather.snow, 0.0f), 1.0f);
+                const float dark = 1.0f - 0.45f * wet;
+                gl.Uniform4f(u.weather, wet, snow, dark, std::min(snow * 1.6f, 1.0f));
+                gl.Uniform3f(u.snowWhite, 0.8f / dark, 0.82f / dark, 0.86f / dark);
+            }
             if (variant.cloudShade)
             {
                 // The clouds hold back a shadow map's light where it is directional.
@@ -1442,6 +1467,8 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
         // already multiplied by how much of it shows, and writing no depth.
         const bool laidOver = material.opacity < 1.0f;
         gl.Uniform1f(u.opacity, std::min(std::max(material.opacity, 0.0f), 1.0f));
+        // Written into a variant's text; set for a program made without one.
+        gl.Uniform1i(u.laidOver, laidOver ? 1 : 0);
         if (laidOver)
         {
             gl.Enable(gl::BLEND);

@@ -15,6 +15,17 @@ alongside one that has them.
   ambient on what faces down, blended to `ambient` on what faces up
   (`AmbientAt`). Shaders get `uAmbientGround`. Set from an ambient Light that
   lights by sky and ground.
+- **Weather on surfaces**: `MeshSourceComponent::ProvideWeather`
+  (`Weather3D`): how wet the scene's surfaces are and how much snow lies on
+  them. Lit meshes on the GPU are darker and glossier wet, white on top under
+  snow. The wet darkening goes on the light and the sheen with the haze, at
+  each corner; the snow settles per pixel, first where a surface is pale, so
+  its edge has grain. Programs are made for no weather, wet, or snow, so each
+  carries only what it draws. Shaders with a Shade of their own lay the snow
+  on their colour: `WeatheredAlbedo(colour, f.weather)`, or
+  `SnowOn(colour, SnowLevel(normal), grain)` from a finer normal.
+- A laid-over material's `Shade` alpha says how much of each pixel shows,
+  times its opacity: soft round particles, streaks that fade at the ends.
 - **Overlays**: `MeshSourceComponent::IsOverlay`, a see-through mesh drawn
   after the batch's other meshes and its backdrops, so it is laid over all
   of them, the sky too (rain). It casts no shadows.
@@ -123,6 +134,12 @@ alongside one that has them.
   the screen only for a flat mesh or one without normals, and an impostor's
   turned normal only on its card. On a small GPU that was a good part of
   every pixel.
+
+### Fixed
+- A custom shader could draw with another's program: the program cache's
+  key shifted the shader's revision by only 8 bits, and the variant's bits
+  (two shadow maps, cloud shade, weather) fell on it. A sky over wet ground
+  drew nothing.
 
 ## 0.40.0
 

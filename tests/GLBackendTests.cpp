@@ -375,6 +375,47 @@ TEST(GLBackend, CloudShadeMatchesSoftware)
     }
 }
 
+TEST(GLBackend, WeatherWetsAndSnowsLitSurfaces)
+{
+    REQUIRE_GPU(gpu);
+    Cube cube = MakeCube();
+    RasterConfig config;
+    config.ambient = Deki::Vector3(0.3f, 0.3f, 0.3f);
+    config.ambientGround = config.ambient;
+    const View view = CornerView(0.3f);
+    Material3D material;
+    material.shading = ShadingModel::VertexLit;
+    material.tint = 0xFF306040u;  // a dark green
+    const auto mean = [&](const RasterConfig& c)
+    {
+        const auto fb = Draw(*gpu.backend, cube.mesh, material, view, Deki::ColorFormat::ARGB8888, c);
+        // The cube's pixels only: not the background's.
+        int bg[3];
+        ReadPixel(Background(Deki::ColorFormat::ARGB8888), Deki::ColorFormat::ARGB8888, 0, bg);
+        double sum = 0.0;
+        for (size_t i = 0; i < static_cast<size_t>(kSize) * kSize; ++i)
+        {
+            int rgb[3];
+            ReadPixel(fb, Deki::ColorFormat::ARGB8888, i, rgb);
+            if (rgb[0] != bg[0] || rgb[1] != bg[1] || rgb[2] != bg[2])
+            {
+                sum += rgb[0] + rgb[1] + rgb[2];
+            }
+        }
+        return sum;
+    };
+    const double dry = mean(config);
+    RasterConfig wet = config;
+    wet.weather.wet = 1.0f;
+    RasterConfig snowy = config;
+    snowy.weather.snow = 1.0f;
+    RasterConfig none = config;
+    none.weather = Weather3D{};
+    EXPECT_LT(mean(wet), dry * 0.9) << "wet is darker";
+    EXPECT_GT(mean(snowy), dry * 1.2) << "snow whitens the top";
+    EXPECT_EQ(mean(none), dry) << "no weather, as before";
+}
+
 // A cube over a floor, the sun from the side and above: the floor is in the
 // cube's shadow on the far side and in its light on the near one, and with
 // no shadow map the two sides are lit alike.
@@ -1524,5 +1565,40 @@ TEST(GLBackend, DISABLED_AModelUnderTheSun)
             }
         }
         std::fclose(ppm);
+    }
+}
+
+TEST(GLBackend, EachShaderKeepsItsOwnProgramInEveryVariant)
+{
+    REQUIRE_GPU(gpu);
+    // Several shaders, one colour each, drawn dry and wet: a wet variant must
+    // never be another shader's program.
+    static const char* const kColours[] = { "1.0, 0.0, 0.0", "0.0, 1.0, 0.0", "0.0, 0.0, 1.0",
+                                            "1.0, 1.0, 0.0", "0.0, 1.0, 1.0", "1.0, 0.0, 1.0" };
+    std::vector<DekiRendering::ShaderAsset> shaders;
+    for (const char* colour : kColours)
+    {
+        const std::string text = std::string("float4 Shade(Fragment f) { return float4(") + colour + ", 1.0); }";
+        shaders.push_back(Shader(text.c_str()));
+    }
+    Cube cube = MakeCube();
+    const View view = CornerView(0.3f);
+    for (bool wet : { false, true })
+    {
+        for (size_t s = 0; s < shaders.size(); ++s)
+        {
+            Material3D material;
+            material.shader = &shaders[s];
+            RasterConfig config;
+            config.weather.wet = wet ? 1.0f : 0.0f;
+            const auto fb = Draw(*gpu.backend, cube.mesh, material, view, Deki::ColorFormat::ARGB8888, config);
+            int rgb[3];
+            ReadPixel(fb, Deki::ColorFormat::ARGB8888, static_cast<size_t>(kSize / 2) * kSize + kSize / 2, rgb);
+            const std::string want = kColours[s];
+            const std::string got = std::to_string(rgb[0] > 128 ? 1 : 0) + std::to_string(rgb[1] > 128 ? 1 : 0) +
+                                    std::to_string(rgb[2] > 128 ? 1 : 0);
+            const std::string expected = std::string(1, want[0]) + want[5] + want[10];
+            EXPECT_EQ(got, expected) << "shader " << s << (wet ? " wet" : " dry");
+        }
     }
 }

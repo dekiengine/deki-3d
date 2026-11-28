@@ -96,6 +96,14 @@ public:
         (void)out;
         return false;
     }
+
+    /// How wet the scene's surfaces are and how much snow lies on them, a
+    /// backdrop's weather. False for none.
+    virtual bool ProvideWeather(Weather3D& out) const
+    {
+        (void)out;
+        return false;
+    }
 };
 
 }  // namespace Deki3D

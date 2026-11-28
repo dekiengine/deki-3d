@@ -193,9 +193,10 @@ struct Material3D
     bool doubleSided = false;
     bool alphaTest = false;  // discard texels the texture calls holes
     // 1 is solid. Below 1 the material is laid over what is drawn already,
-    // this much of it showing, and hides nothing drawn after it (it writes
-    // no depth), so what is behind it must be drawn first. The GPU only: the
-    // software rasteriser draws every material solid.
+    // this much of it showing, times what its shader's Shade gives as alpha
+    // for each pixel, and hides nothing drawn after it (it writes no depth),
+    // so what is behind it must be drawn first. The GPU only: the software
+    // rasteriser draws every material solid.
     float opacity = 1.0f;
     // With a texture that has a surface image (Texture3D::surface): the
     // impostor's card this material draws, as the pictures it is blended
@@ -237,6 +238,16 @@ struct Haze3D
     Deki::Vector3 color = Deki::Vector3(0.7f, 0.8f, 0.9f);      // away from the sun, 0 to 1 a channel
     Deki::Vector3 sunColor = Deki::Vector3(0.9f, 0.85f, 0.8f);  // towards it
     Deki::Vector3 toward = Deki::Vector3(0.0f, 1.0f, 0.0f);     // towards the sun, a unit vector in the world
+};
+
+/// The weather on the scene's surfaces: how wet they are, and how much snow
+/// lies on what faces up, each 0 to 1. A backdrop gives it
+/// (MeshSourceComponent::ProvideWeather); lit meshes on the GPU take it:
+/// wet ones are darker with a sheen of the sky, snow whitens what faces up.
+struct Weather3D
+{
+    float wet = 0.0f;
+    float snow = 0.0f;
 };
 
 /// The shade clouds cast: a map laid flat over the world, repeating, whose

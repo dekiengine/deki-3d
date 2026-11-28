@@ -141,6 +141,10 @@ struct RasterConfig
     /// Mesh3DPass sets the scene's.
     CloudShade3D clouds;
 
+    /// How wet the surfaces are and how much snow lies on them. The GPU
+    /// only; Mesh3DPass sets the scene's.
+    Weather3D weather;
+
     RasterConfig()
     {
         lights[0].color = Deki::Vector3(0.75f, 0.75f, 0.75f);
