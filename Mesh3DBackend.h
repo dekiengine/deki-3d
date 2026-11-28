@@ -17,6 +17,7 @@
 #include "Mesh3D.h"
 
 #include <cstdint>
+#include <vector>
 
 namespace Deki3D
 {
@@ -196,6 +197,18 @@ public:
     /// GPU too (QuadBlit::BlitSink), what a batch wrote is composed over that
     /// frame in its place. The default is yes.
     virtual bool WritesBuffer() const { return true; }
+
+    /// For the editor's Frame Debugger: the picture the batch draws into, as
+    /// it is now, RGBA8, rows packed, top row first. False for a backend that
+    /// draws straight into the frame (the software rasteriser), whose drawing
+    /// shows in the frame itself.
+    virtual bool ReadTarget(std::vector<uint8_t>& rgba, int32_t& width, int32_t& height)
+    {
+        (void)rgba;
+        (void)width;
+        (void)height;
+        return false;
+    }
 };
 
 #ifdef DEKI_CAPABILITY_OPENGL

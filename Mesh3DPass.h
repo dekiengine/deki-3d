@@ -9,6 +9,7 @@
 namespace DekiRendering
 {
 class CameraComponent;
+class ShaderAsset;
 }
 namespace Deki3D
 {
@@ -34,6 +35,8 @@ class DEKI_3D_API Mesh3DPass : public DekiRendering::RenderPass
 {
 public:
     static constexpr const char* kRegistryName = "mesh3d";
+
+    const char* Name() const override { return "3D meshes"; }
 
     uint32_t HookMask() const override
     {
@@ -65,6 +68,10 @@ private:
     void EndBatch();
     /// Draws the batch's backdrops, held back until its other meshes drew.
     void DrawBackdrops();
+    /// A step of the frame the Frame Debugger takes (deki-rendering's
+    /// FrameDebug.h): what `name` drew, with the picture it drew into.
+    void DebugStep(const char* name, const Deki::Object* obj, const Mesh3D& geometry, size_t materials,
+                   const DekiRendering::ShaderAsset* shader, float pixelsAcross);
     /// Works out the projection, once per frame, when the first object arrives.
     void Start(const Deki::Object* sceneObject);
     /// The scene's Lights into m_Config, in world space.
@@ -110,6 +117,10 @@ private:
     int32_t m_Width = 0;
     int32_t m_Height = 0;
     Deki::ColorFormat m_Format = Deki::ColorFormat::RGB565;
+    // The GPU's picture for the Frame Debugger, reused.
+    std::vector<uint8_t> m_DebugPixels;
+    int32_t m_DebugWidth = 0;
+    int32_t m_DebugHeight = 0;
 
     DekiRendering::CameraComponent* m_Camera = nullptr;
 

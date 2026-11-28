@@ -11,6 +11,10 @@ alongside one that has them.
 ## Unreleased
 
 ### Added
+- **Frame Debugger steps** for each mesh, impostor and backdrop, shown in
+  the 3D picture they draw into, with triangles, draw calls, vertices,
+  materials and size on the screen (`Mesh3DBackend::ReadTarget`). The pass
+  is named "3D meshes" in the Render Profiler and the Profiler.
 - **Profiling scopes** on the mesh pass's stages (start, lights, shadows,
   each mesh, impostors, the end of the frame): the editor Profiler's Timeline
   shows them, and the GPU lane beside them.

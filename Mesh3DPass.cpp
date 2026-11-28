@@ -22,6 +22,7 @@
 #include <deki/Object.h>
 #include <deki/Scene.h>
 #include <deki/profiling/Profiler.h>
+#include "deki-rendering/FrameDebug.h"
 
 #include <algorithm>
 #include <cmath>
@@ -582,6 +583,7 @@ void Mesh3DPass::DrawBackdrops()
         m_Backend->DrawMesh(*backdrop.geometry, backdrop.materials.data(),
                             static_cast<uint16_t>(backdrop.materials.size()), backdrop.mvp, backdrop.normalMatrix,
                             backdrop.model);
+        DebugStep("3D backdrop", nullptr, *backdrop.geometry, backdrop.materials.size(), nullptr, 0.0f);
     }
     m_BackdropCount = 0;
 }
@@ -775,14 +777,62 @@ void Mesh3DPass::Execute(Deki::Object* obj, DekiRendering::RenderContext& ctx)
     {
         m_Backend->DrawMesh(*geometry, m_Materials.data(), static_cast<uint16_t>(m_Materials.size()),
                             Mul(m_ViewProjection, model), normalMatrix, model);
+        DebugStep("3D mesh", obj, *geometry, m_Materials.size(), shader, pixelsAcross);
     }
 #ifdef DEKI_FEATURE_3D_IMPOSTORS
     if (pictures)
     {
         DrawImpostor(obj, *pictures, model, normalMatrix, shading, shows);
+        if (DekiRendering::FrameDebug::Capturing())
+        {
+            DebugStep("3D impostor", obj, *geometry, 1, nullptr, pixelsAcross);
+        }
     }
 #endif
     m_Pending = true;
+}
+
+void Mesh3DPass::DebugStep(const char* name, const Deki::Object* obj, const Mesh3D& geometry, size_t materials,
+                           const DekiRendering::ShaderAsset* shader, float pixelsAcross)
+{
+    if (!DekiRendering::FrameDebug::Capturing())
+    {
+        return;
+    }
+    // What it drew: its pieces, or all of it.
+    uint32_t indices = geometry.submeshCount == 0 ? geometry.indexCount : 0;
+    uint32_t draws = geometry.submeshCount == 0 ? 1 : 0;
+    for (uint16_t i = 0; i < geometry.submeshCount; ++i)
+    {
+        indices += geometry.submeshes[i].indexCount;
+        draws += geometry.submeshes[i].indexCount > 0 ? 1 : 0;
+    }
+    std::vector<DekiRendering::FrameDebug::Detail> details = {
+        { "Triangles", std::to_string(indices / 3) },
+        { "Draw calls", std::to_string(draws) },
+        { "Vertices", std::to_string(geometry.vertexCount) },
+        { "Materials", std::to_string(materials) },
+    };
+    if (shader)
+    {
+        details.push_back({ "Shader", "its own" });
+    }
+    if (pixelsAcross > 0.0f)
+    {
+        details.push_back({ "Size on screen", std::to_string(static_cast<int>(pixelsAcross)) + " px" });
+    }
+    // The GPU's picture, before it is laid over the frame; the software
+    // rasteriser draws straight into the frame.
+    if (m_Backend->ReadTarget(m_DebugPixels, m_DebugWidth, m_DebugHeight))
+    {
+        DekiRendering::FrameDebug::AddStepRgba("3D", m_DebugPixels.data(), m_DebugWidth, m_DebugHeight, name, obj,
+                                               std::move(details));
+    }
+    else if (m_Buffer)
+    {
+        DekiRendering::FrameDebug::AddStep("Frame", m_Buffer, m_Width, m_Height, m_Format, name, obj,
+                                           std::move(details));
+    }
 }
 
 #ifdef DEKI_FEATURE_3D_IMPOSTORS

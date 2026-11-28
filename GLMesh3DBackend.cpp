@@ -1454,6 +1454,28 @@ void Composite(const uint8_t* rgba, uint8_t* buffer, int32_t width, int32_t x0, 
 
 }  // namespace
 
+bool GLMesh3DBackend::ReadTarget(std::vector<uint8_t>& rgba, int32_t& width, int32_t& height)
+{
+    if (!m_Ready || m_Presenter || !m_Device.MakeCurrent())
+    {
+        return false;
+    }
+    const GL& gl = m_Device.gl();
+    width = m_Width;
+    height = m_Height;
+    const size_t row = static_cast<size_t>(width) * 4;
+    std::vector<uint8_t> upsideDown(row * height);
+    gl.PixelStorei(gl::PACK_ALIGNMENT, 4);
+    gl.ReadPixels(0, 0, width, height, gl::RGBA, gl::UNSIGNED_BYTE, upsideDown.data());
+    // GL counts rows from the bottom.
+    rgba.resize(upsideDown.size());
+    for (int32_t y = 0; y < height; ++y)
+    {
+        std::memcpy(rgba.data() + row * y, upsideDown.data() + row * (height - 1 - y), row);
+    }
+    return true;
+}
+
 void GLMesh3DBackend::EndFrame()
 {
     if (m_Stage && m_Device.MakeCurrent())

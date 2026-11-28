@@ -56,6 +56,7 @@ public:
                   const Deki::Mat4& mvp, const Deki::Mat4& normalMatrix,
                   const Deki::Mat4& model = Deki::Mat4::Identity()) override;
     void EndFrame() override;
+    bool ReadTarget(std::vector<uint8_t>& rgba, int32_t& width, int32_t& height) override;
     /// Only when it reads back: into the presenter's frame, nothing.
     bool WritesBuffer() const override { return m_Presenter == nullptr; }
     bool DrawsShadows() const override { return true; }
