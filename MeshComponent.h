@@ -61,6 +61,18 @@ public:
     DEKI_EXPORT
     bool castShadows = true;
 
+    /// The mesh is a level mirror at its object's height, as water is: where
+    /// the display draws through OpenGL, the scene's mirror image is drawn
+    /// for its shader before the frame (uMirror, MirrorAt). Set by the
+    /// component that makes the mesh (deki-terrain's Water); not saved.
+    bool mirrorsScene = false;
+
+    /// The mesh is the scene's water, level at its object's height: every
+    /// mesh shader is told the height (uWaterLevel), so the ground can be
+    /// wet where the water laps it. Set by the component that makes the
+    /// mesh (deki-terrain's Water); not saved.
+    bool levelWater = false;
+
     DEKI_TOOLTIP("An HLSL .shader that draws this mesh on the GPU. Its Shade() gets what the shading model above "
                  "would draw and returns the colour; a Displace() moves the vertices. A build for a board without "
                  "a GPU stops while a scene it ships uses one.")

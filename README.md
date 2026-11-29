@@ -316,11 +316,16 @@ float4 Shade(Fragment f)
   `shaderParams` and `shaderColor`), `uAmbient` and `uAmbientGround` (the
   ambient from above and from below), the light arrays, `uTexture`.
   Matrices are row-major: `mul(M, v)`.
+- `MirrorAt(float2 pixel, float2 bend)` gives what a level mirror shows
+  behind a pixel (`Fragment.pixel`), read `bend` of the screen away: the
+  scene's mirror image, drawn before the frame at half its size for a mesh
+  whose component says it is a mirror (`MeshComponent::mirrorsScene`;
+  deki-terrain's Water does). `uInMirror` is 1 in a program drawing into
+  that image, and `uWaterLevel` is the height of the scene's water.
 - `LastFrameAt(float4 at)` gives the frame before this one where `at` was in
   it: a place in the world (w 1) or a way to look from the eye (w 0). Its
   alpha says how far to trust it: 1 on the screen, fading to 0 at its edge,
-  0 off it and while there is no frame. Water mirrors the scene with it
-  (deki-terrain's `water.shader`). The frame is kept, at half its size, only
+  0 off it and while there is no frame. The frame is kept, at half its size, only
   while a shader that reads it is drawn; a board drawing in software has
   none. Where the display shows the frame through the GPU it is the whole
   frame, with what is drawn over the meshes (a HUD) in it.

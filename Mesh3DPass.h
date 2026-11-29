@@ -84,6 +84,11 @@ private:
     void PlanShadows(const Deki::Object* sceneObject);
     /// Draws the shadow casters into the shadow maps.
     void DrawShadows();
+    /// Draws the scene's mirror image for a mesh that is a level mirror
+    /// (MeshComponent's mirrorsScene), where the backend can: every solid
+    /// mesh and backdrop above the mirror, through the camera mirrored in
+    /// it.
+    void DrawMirror(const Deki::Object* sceneObject);
     /// The materials `mesh` draws with, in m_Materials: its asset's, with the
     /// component's settings over them, in `shading`.
     void BuildMaterials(const MeshComponent& mesh, ShadingModel shading);
@@ -110,6 +115,9 @@ private:
     // overrides. A member, so its storage is reused across objects and frames.
     std::vector<Material3D> m_Materials;
     Deki::Mat4 m_ViewProjection;
+    // Its two parts, for the mirrored camera (DrawMirror).
+    Deki::Mat4 m_View;
+    Deki::Mat4 m_Projection;
     // How many pixels a length of 1 covers at a distance of 1 from the camera.
     float m_PixelsAtOne = 0.0f;
     // Where the meshes are seen from, in the world.

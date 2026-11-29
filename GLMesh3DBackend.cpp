@@ -248,9 +248,9 @@ public:
         GLint picture[9];
         GLint textures, shaderTexture[Material3D::kShaderTextures], shaderArray;
         GLint haze, hazeSun, hazeToward, eye, hazed;
-        GLint cloudShade, cloudPlace, cloudMap, shadowClouded;
+        GLint cloudShade, inMirror, cloudPlace, cloudMap, shadowClouded;
         GLint weathered, weather, snowWhite, laidOver;
-        GLint lastFrame, lastFrameAt;
+        GLint lastFrame, lastFrameAt, mirror, waterLevel;
     };
     struct Program
     {
@@ -262,6 +262,8 @@ public:
         bool readsTime = false;
         // Whether it reads the frame before (uLastFrame), which is kept only for those that do.
         bool readsLastFrame = false;
+        // Whether it reads the mirror image (uMirror).
+        bool readsMirror = false;
     };
 
     /// What a program is made for: the values a material fixes, written
@@ -278,13 +280,15 @@ public:
         bool laidOver = false;    // the material is laid over what is drawn already (Material3D::opacity)
         uint8_t own = 0;          // the shader's own switch (Material3D::shaderVariant)
         bool affine = false;      // texturing without perspective correction (RasterConfig::perspectiveCorrect)
+        bool mirror = false;      // drawn into the mirror image (BeginMirror)
 
         uint32_t Key() const
         {
             return (cutout ? 1u : 0u) | static_cast<uint32_t>(shading & 3u) << 1 | (hasNormals ? 1u : 0u) << 3 |
                    static_cast<uint32_t>(texMode & 7u) << 4 | static_cast<uint32_t>(shadowMaps & 3u) << 7 |
                    (cloudShade ? 1u : 0u) << 9 | static_cast<uint32_t>(weathered & 3u) << 10 |
-                   (laidOver ? 1u : 0u) << 12 | static_cast<uint32_t>(own & 3u) << 13 | (affine ? 1u : 0u) << 15;
+                   (laidOver ? 1u : 0u) << 12 | static_cast<uint32_t>(own & 3u) << 13 | (affine ? 1u : 0u) << 15 |
+                   (mirror ? 1u : 0u) << 16;
         }
     };
 
@@ -447,6 +451,8 @@ public:
     static constexpr int kCloudUnit = kArrayUnit + 1;
     /// The frame before (uLastFrame): after the clouds' shade.
     static constexpr int kLastFrameUnit = kCloudUnit + 1;
+    /// The mirror image (uMirror): after the frame before.
+    static constexpr int kMirrorUnit = kLastFrameUnit + 1;
 
     /// Binds array texture `tex` (Texture3D::layers) to kArrayUnit, uploading
     /// it the first time; the active unit is 0 after. False when it cannot
@@ -650,6 +656,7 @@ private:
                 FixUniform(*text, "uLaidOver", variant->laidOver ? 1 : 0);
                 FixUniform(*text, "uVariant", variant->own);
                 FixUniform(*text, "uAffine", variant->affine ? 1 : 0);
+                FixUniform(*text, "uInMirror", variant->mirror ? 1 : 0);
                 // Not uTextures: with it written in, the Mali-G31's driver
                 // (r20p0) faults on the ground's program, reading address 0.
             }
@@ -715,6 +722,8 @@ private:
         program.u.eye = at("u.uEye");
         program.u.hazed = at("u.uHazed");
         program.u.cloudShade = at("u.uCloudShade");
+        program.u.inMirror = at("u.uInMirror");
+        program.u.waterLevel = at("u.uWaterLevel");
         program.u.cloudPlace = at("u.uCloudPlace");
         program.u.shadowClouded = at("u.uShadowClouded");
         program.u.weathered = at("u.uWeathered");
@@ -724,6 +733,8 @@ private:
         program.u.lastFrame = at("uLastFrame");
         program.u.lastFrameAt = at("u.uLastFrameAt");
         program.readsLastFrame = program.u.lastFrame >= 0;
+        program.u.mirror = at("uMirror");
+        program.readsMirror = program.u.mirror >= 0;
         // Each sampler on its own unit, from the start: a colour and a shadow
         // sampler on one unit is an error at the first draw.
         m_GL.UseProgram(program.id);
@@ -741,6 +752,7 @@ private:
         m_GL.Uniform1i(program.u.shaderArray, kArrayUnit);
         m_GL.Uniform1i(program.u.cloudMap, kCloudUnit);
         m_GL.Uniform1i(program.u.lastFrame, kLastFrameUnit);
+        m_GL.Uniform1i(program.u.mirror, kMirrorUnit);
         // An array is a struct of its own, its elements in `data`.
         char name[48];
         for (int l = 0; l < RasterConfig::kMaxLights; ++l)
@@ -1127,6 +1139,131 @@ void GLMesh3DBackend::ReleaseTargets()
     m_LastFrameFramebuffer = m_LastFrameTexture = 0;
     m_LastFrameWidth = m_LastFrameHeight = 0;
     m_LastFrameKept = false;
+    if (m_MirrorFramebuffer)
+    {
+        gl.DeleteFramebuffers(1, &m_MirrorFramebuffer);
+        gl.DeleteTextures(1, &m_MirrorTexture);
+        gl.DeleteRenderbuffers(1, &m_MirrorDepth);
+    }
+    m_MirrorFramebuffer = m_MirrorTexture = m_MirrorDepth = 0;
+    m_MirrorWidth = m_MirrorHeight = 0;
+}
+
+bool GLMesh3DBackend::EnsureMirror(int32_t width, int32_t height)
+{
+    if (m_MirrorFramebuffer && width == m_MirrorWidth && height == m_MirrorHeight)
+    {
+        return true;
+    }
+    const GL& gl = m_Device.gl();
+    if (!m_MirrorFramebuffer)
+    {
+        gl.GenFramebuffers(1, &m_MirrorFramebuffer);
+        gl.GenTextures(1, &m_MirrorTexture);
+        gl.GenRenderbuffers(1, &m_MirrorDepth);
+    }
+    gl.BindTexture(gl::TEXTURE_2D, m_MirrorTexture);
+    gl.TexImage2D(gl::TEXTURE_2D, 0, static_cast<GLint>(gl::RGBA8), width, height, 0, gl::RGBA, gl::UNSIGNED_BYTE,
+                  nullptr);
+    gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, static_cast<GLint>(gl::LINEAR));
+    gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, static_cast<GLint>(gl::LINEAR));
+    gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, static_cast<GLint>(gl::CLAMP_TO_EDGE));
+    gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, static_cast<GLint>(gl::CLAMP_TO_EDGE));
+    gl.BindRenderbuffer(gl::RENDERBUFFER, m_MirrorDepth);
+    gl.RenderbufferStorage(gl::RENDERBUFFER, gl::DEPTH_COMPONENT24, width, height);
+    gl.BindFramebuffer(gl::FRAMEBUFFER, m_MirrorFramebuffer);
+    gl.FramebufferTexture2D(gl::FRAMEBUFFER, gl::COLOR_ATTACHMENT0, gl::TEXTURE_2D, m_MirrorTexture, 0);
+    gl.FramebufferRenderbuffer(gl::FRAMEBUFFER, gl::DEPTH_ATTACHMENT, gl::RENDERBUFFER, m_MirrorDepth);
+    if (gl.CheckFramebufferStatus(gl::FRAMEBUFFER) != gl::FRAMEBUFFER_COMPLETE)
+    {
+        DEKI_LOG_WARNING("deki-3d: no %dx%d framebuffer for the mirror image; nothing is mirrored", width, height);
+        m_MirrorWidth = m_MirrorHeight = 0;
+        return false;
+    }
+    m_MirrorWidth = width;
+    m_MirrorHeight = height;
+    return true;
+}
+
+void GLMesh3DBackend::BeginMirror(const Deki::Vector3& eye)
+{
+    m_Mirror = false;
+    if (!m_Ready || !m_Device.MakeCurrent())
+    {
+        return;
+    }
+    const GL& gl = m_Device.gl();
+    // First: making a map, or the image, binds its framebuffer.
+    BindShadowMaps();
+    if (!EnsureMirror(std::max(m_Width / 2, 1), std::max(m_Height / 2, 1)))
+    {
+        return;
+    }
+    Stage("3D mirror");
+    gl.BindFramebuffer(gl::FRAMEBUFFER, m_MirrorFramebuffer);
+    gl.Viewport(0, 0, m_MirrorWidth, m_MirrorHeight);
+    // The haze's colour where nothing is drawn: the horizon's, with a sky.
+    const Deki::Vector3& far = m_Config.haze.color;
+    gl.ClearColor(far.x, far.y, far.z, 1.0f);
+    gl.SetClearDepth(1.0f);
+    gl.DepthMask(gl::kTrue);
+    gl.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+    gl.Disable(gl::BLEND);
+    gl.Disable(gl::SCISSOR_TEST);
+    gl.Disable(gl::DITHER);
+    // A mirror turns every triangle's winding round: its back faces the eye.
+    gl.FrontFace(gl::CCW);
+    gl.CullFace(gl::FRONT);
+    if (m_Config.depthTest)
+    {
+        gl.Enable(gl::DEPTH_TEST);
+        gl.DepthFunc(gl::LESS);
+    }
+    else
+    {
+        gl.Disable(gl::DEPTH_TEST);
+    }
+    m_Device.Use();
+    Prepare();
+    m_FrameEye = m_Config.eye;
+    m_Config.eye = eye;
+    m_Program = nullptr;
+    m_Mirror = true;
+}
+
+void GLMesh3DBackend::EndMirror()
+{
+    if (!m_Mirror)
+    {
+        return;
+    }
+    m_Mirror = false;
+    m_Config.eye = m_FrameEye;
+    m_Device.gl().CullFace(gl::BACK);
+    Stage(nullptr);
+    m_Program = nullptr;  // the frame's meshes set their programs' uniforms again
+    m_Device.CheckErrors("drawing the mirror image");
+}
+
+void GLMesh3DBackend::Prepare()
+{
+    if (m_Prepared)
+    {
+        return;
+    }
+    m_Prepared = true;
+    m_Config.lightCount = std::min(std::max(m_Config.lightCount, 0), RasterConfig::kMaxLights);
+    for (int i = 0; i < m_Config.lightCount; ++i)
+    {
+        Deki::Vector3& d = m_Config.lights[i].direction;
+        if (d.LengthSquared() > 0.0f)
+        {
+            d.Normalize();
+        }
+    }
+    // Seconds since the program started: a shader's clock.
+    static const auto s_Start = std::chrono::steady_clock::now();
+    m_Time = std::chrono::duration<float>(std::chrono::steady_clock::now() - s_Start).count();
 }
 
 void GLMesh3DBackend::KeepLastFrame()
@@ -1217,6 +1354,8 @@ void GLMesh3DBackend::BeginFrame(uint8_t* buffer, int32_t width, int32_t height,
     m_Config = config;
     m_Drawn = false;
     m_Started = false;
+    m_Prepared = false;
+    m_Mirror = false;
     m_WantLastFrame = false;
     for (bool& cleared : m_ShadowCleared)
     {
@@ -1318,18 +1457,7 @@ bool GLMesh3DBackend::Start()
     gl.DepthMask(config.depthWrite ? gl::kTrue : gl::kFalse);
 
     m_Device.Use();
-    m_Config.lightCount = std::min(std::max(m_Config.lightCount, 0), RasterConfig::kMaxLights);
-    for (int i = 0; i < m_Config.lightCount; ++i)
-    {
-        Deki::Vector3& d = m_Config.lights[i].direction;
-        if (d.LengthSquared() > 0.0f)
-        {
-            d.Normalize();
-        }
-    }
-    // Seconds since the program started: a shader's clock.
-    static const auto s_Start = std::chrono::steady_clock::now();
-    m_Time = std::chrono::duration<float>(std::chrono::steady_clock::now() - s_Start).count();
+    Prepare();
     m_Program = nullptr;
     return true;
 }
@@ -1394,7 +1522,7 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
     {
         return;
     }
-    if (!m_Presenter)
+    if (!m_Presenter && !m_Mirror)
     {
         Cover(mesh, mvp);
         if (m_MaxX < m_MinX)
@@ -1402,7 +1530,7 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
             return;  // nothing of this batch is on screen yet
         }
     }
-    if (!m_Started)
+    if (!m_Started && !m_Mirror)
     {
         m_Started = true;
         m_Ready = Start();
@@ -1449,6 +1577,7 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
         const Weather3D& weather = m_Config.weather;
         variant.weathered = weather.snow > 0.0f ? 2 : (weather.wet > 0.0f ? 1 : 0);
         variant.affine = !m_Config.perspectiveCorrect;
+        variant.mirror = m_Mirror;
         const GLDevice::Program& program = m_Device.ProgramFor(material.shader, variant);
         const GLDevice::Uniforms& u = program.u;
         if (m_Program != &program)
@@ -1498,8 +1627,17 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
                 gl.BindTexture(gl::TEXTURE_2D, m_LastFrameTexture);
                 gl.ActiveTexture(gl::TEXTURE0);
             }
+            if (program.readsMirror)
+            {
+                // Not while it is drawn into: a mesh that mirrors is not in its own image.
+                gl.ActiveTexture(gl::TEXTURE0 + static_cast<GLenum>(GLDevice::kMirrorUnit));
+                gl.BindTexture(gl::TEXTURE_2D, m_Mirror ? 0 : m_MirrorTexture);
+                gl.ActiveTexture(gl::TEXTURE0);
+            }
             // Written into a variant's text; set for a program made without one.
             gl.Uniform1i(u.cloudShade, variant.cloudShade ? 1 : 0);
+            gl.Uniform1i(u.inMirror, variant.mirror ? 1 : 0);
+            gl.Uniform1f(u.waterLevel, m_Config.waterLevel);
             gl.Uniform1i(u.weathered, variant.weathered);
             {
                 // What the shader would otherwise work out for every pixel.
@@ -1622,7 +1760,8 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
         gl.DrawElements(gl::TRIANGLES, count, mesh.indexBytes == 4 ? gl::UNSIGNED_INT : gl::UNSIGNED_SHORT,
                         reinterpret_cast<const void*>(static_cast<uintptr_t>(sub.firstIndex) * mesh.indexBytes));
     }
-    m_Drawn = true;
+    // The frame's own meshes: the mirror image is not the frame.
+    m_Drawn = m_Drawn || !m_Mirror;
 }
 
 namespace

@@ -11,6 +11,19 @@ alongside one that has them.
 ## Unreleased
 
 ### Added
+- **Mirror images**: for a mesh that is a level mirror, as water is
+  (`MeshComponent::mirrorsScene`, which deki-terrain's Water sets), a GPU
+  draws the scene's mirror image before the frame, at half its size: every
+  solid mesh and backdrop above the mirror, through the camera mirrored in
+  it. Its shader reads it with `MirrorAt(pixel, bend)` (`uMirror`), so what
+  it mirrors is right from any angle, off the screen too. A program made
+  for the image has `uInMirror` written into it as 1, for a shader to leave
+  out there what a small image does not show. Not drawn while the mirror is
+  out of sight. About 1.3 M GPU cycles a frame on the RG40XX H with a
+  terrain 2 km across.
+- **The scene's water level**: `uWaterLevel` is the height of the mesh that
+  says it is the scene's water (`MeshComponent::levelWater`), for a shader
+  that wets the ground along it.
 - **A shader's own switch**: `Material3D::shaderVariant` (0 to 3) reaches
   a shader as `uVariant`, written into the program made for the material.
   One shader can then draw several kinds of surface, each with only its own

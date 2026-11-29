@@ -79,6 +79,10 @@ uniform int uHazed;
 // The shade the scene's clouds cast (Mesh3D.h's CloudShade3D): whether there
 // is one (written into the program), and its repeats a metre and offset.
 uniform int uCloudShade;
+// 1 in the program that draws a mesh into the mirror image (written into
+// it): a shader can leave out there what a small image bent by ripples
+// does not show.
+uniform int uInMirror;
 uniform float3 uCloudPlace;
 uniform float2 uShadowClouded;   // 1 for a shadow map whose light is directional, which the clouds hold back
 // The frame before this one (uLastFrame): the world to its clip space, all
@@ -90,6 +94,9 @@ uniform float4x4 uLastFrameAt;
 // surface settled snow covers (w); and snow's white, lifted by as much as
 // the wet darkens the light.
 uniform int uWeathered;
+// The height of the scene's water (MeshComponent's levelWater), in the
+// world; far below everything in a scene without any.
+uniform float uWaterLevel;
 uniform float4 uWeather;
 uniform float3 uSnowWhite;
 
@@ -125,6 +132,11 @@ SamplerState uCloudShadeMapSampler;
 // scene, or glass that bends it (LastFrameAt).
 Texture2D uLastFrame;
 SamplerState uLastFrameSampler;
+// The scene as a level mirror shows it, at half the frame's size, drawn
+// before the frame's meshes: for a mesh that is one (MeshComponent's
+// mirrorsScene), such as water. Read with MirrorAt.
+Texture2D uMirror;
+SamplerState uMirrorSampler;
 SamplerState uTextureArraySampler;
 
 // How much of shadow map `map`'s light (1 or 2) reaches `position`: 0 in its
@@ -174,6 +186,14 @@ float4 LastFrameAt(float4 at)
     const float2 inside = saturate((1.0 - abs(screen)) * 8.0);
     const float3 colour = uLastFrame.SampleLevel(uLastFrameSampler, screen * 0.5 + 0.5, 0.0).rgb;
     return float4(colour, inside.x * inside.y);
+}
+
+// What a level mirror shows behind a pixel (Fragment.pixel): the scene's
+// mirror image, read `bend` of the screen away from it, as a ripple bends
+// the line of sight.
+float3 MirrorAt(float2 pixel, float2 bend)
+{
+    return uMirror.SampleLevel(uMirrorSampler, pixel / uViewport + bend, 0.0).rgb;
 }
 
 // What the light on a lit surface is multiplied by in the weather: wet, it

@@ -149,6 +149,11 @@ struct RasterConfig
     /// only; Mesh3DPass sets the scene's.
     Weather3D weather;
 
+    /// The height of the scene's water (MeshComponent's levelWater), which
+    /// a GPU's shaders read as uWaterLevel; far below everything without
+    /// any. Mesh3DPass sets the scene's.
+    float waterLevel = -1e30f;
+
     RasterConfig()
     {
         lights[0].color = Deki::Vector3(0.75f, 0.75f, 0.75f);
@@ -229,6 +234,19 @@ public:
         (void)materialCount;
         (void)model;
     }
+
+    /// Whether this backend draws a mirror image (BeginMirror): the GPU's
+    /// does, the software rasteriser does not.
+    virtual bool DrawsMirror() const { return false; }
+
+    /// Starts the frame's mirror image: the scene as a level mirror shows
+    /// it, at half the frame's size, which the frame's shaders then read
+    /// (uMirror). Called after BeginFrame and the shadow maps and before the
+    /// first DrawMesh of the frame itself; every DrawMesh up to EndMirror
+    /// goes into it, its `mvp` through the mirrored camera. `eye` is where
+    /// that camera is: the frame's, mirrored.
+    virtual void BeginMirror(const Deki::Vector3& eye) { (void)eye; }
+    virtual void EndMirror() {}
 
     /// Whether the batch's meshes reach the frame through the buffer: the
     /// software rasteriser's do, and a GPU backend's that it reads back. A

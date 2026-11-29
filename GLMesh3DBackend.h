@@ -63,6 +63,9 @@ public:
     bool KeepsShadowMap(int slot, uint64_t key) override;
     void DrawShadowCaster(int slot, const Mesh3D& mesh, const Material3D* materials, uint16_t materialCount,
                           const Deki::Mat4& model) override;
+    bool DrawsMirror() const override { return true; }
+    void BeginMirror(const Deki::Vector3& eye) override;
+    void EndMirror() override;
 
 private:
     /// Sets the GPU up for the batch, at its first mesh: pushes the 2D drawn
@@ -85,6 +88,12 @@ private:
     void BindShadowMaps();
     /// Copies the frame as it stands into the one kept for the next (uLastFrame).
     void KeepLastFrame();
+    /// Makes the mirror image's texture and framebuffer of this size, if
+    /// they are not already. False when the GPU cannot.
+    bool EnsureMirror(int32_t width, int32_t height);
+    /// What both the mirror image and the frame need of the config before
+    /// anything is drawn: its lights' ways a unit long, and the time.
+    void Prepare();
 
     GLDevice& m_Device;
 
@@ -109,6 +118,16 @@ private:
     Deki::Mat4 m_LastFrameAt;      // the world to its clip space
     bool m_LastFrameKept = false;  // there is one: the frame before was kept
     bool m_WantLastFrame = false;  // a program drawn this frame reads it
+    // The mirror image (uMirror), at half the size: only for a frame with a
+    // mesh that mirrors.
+    unsigned int m_MirrorFramebuffer = 0;
+    unsigned int m_MirrorTexture = 0;
+    unsigned int m_MirrorDepth = 0;
+    int32_t m_MirrorWidth = 0;
+    int32_t m_MirrorHeight = 0;
+    bool m_Mirror = false;     // between BeginMirror and EndMirror: DrawMesh draws into it
+    Deki::Vector3 m_FrameEye;  // the config's eye, while the mirrored camera's stands in for it
+    bool m_Prepared = false;   // Prepare() has run for this batch
 
     // The frame.
     uint8_t* m_Buffer = nullptr;

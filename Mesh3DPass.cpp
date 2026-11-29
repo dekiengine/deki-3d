@@ -339,6 +339,8 @@ void Mesh3DPass::Start(const Deki::Object* sceneObject)
     const Deki::Mat4 projection = Perspective(fovY, aspect, lens->nearPlane, lens->farPlane);
     const Deki::Mat4 view = LookAt(eye, eye + forward, up);
     m_ViewProjection = Mul(projection, view);
+    m_View = view;
+    m_Projection = projection;
     m_PixelsAtOne = static_cast<float>(m_Height) * 0.5f / std::max(std::tan(fovY * 0.5f), 1e-4f);
     m_Eye = eye;
 
@@ -374,6 +376,11 @@ void Mesh3DPass::Start(const Deki::Object* sceneObject)
         {
             m_Config.weather = Weather3D{};
         }
+    }
+    if (const MeshComponent* water =
+            FindInScene<MeshComponent>(sceneObject, [](const MeshComponent& mesh) { return mesh.levelWater; }))
+    {
+        m_Config.waterLevel = water->GetOwner() ? water->GetOwner()->GetWorldY() : m_Config.waterLevel;
     }
     PlanShadows(sceneObject);
     // Only when each frame starts from a clear: a frame kept from the last
@@ -419,6 +426,153 @@ void Mesh3DPass::Start(const Deki::Object* sceneObject)
     m_Active = true;
     m_Pending = false;
     DrawShadows();
+    DrawMirror(sceneObject);
+}
+
+void Mesh3DPass::DrawMirror(const Deki::Object* sceneObject)
+{
+    DEKI_PROFILE_SCOPE_C("rendering", "3D mirror");
+    if (!m_Backend->DrawsMirror())
+    {
+        return;
+    }
+    const MeshComponent* mirror =
+        FindInScene<MeshComponent>(sceneObject, [](const MeshComponent& mesh) { return mesh.mirrorsScene; });
+    const Deki::Object* surface = mirror ? mirror->GetOwner() : nullptr;
+    const Deki::Scene* scene = sceneObject->GetOwnerScene();
+    if (!surface || !surface->IsActive() || !scene)
+    {
+        return;
+    }
+    // Nothing is mirrored for an eye under the mirror.
+    const float level = surface->GetWorldY();
+    if (m_Eye.y <= level)
+    {
+        return;
+    }
+    // Nor for a mirror out of sight: its bounds' corners all off one side
+    // of the screen, or behind the eye.
+    if (const Mesh3D* sheet = mirror->Resolve())
+    {
+        const Deki::Mat4 toClip = Mul(m_ViewProjection, ModelOf(surface));
+        int off[5] = {};
+        for (int corner = 0; corner < 8; ++corner)
+        {
+            const Deki::Vector3 p((corner & 1) ? sheet->boundsMax.x : sheet->boundsMin.x,
+                                  (corner & 2) ? sheet->boundsMax.y : sheet->boundsMin.y,
+                                  (corner & 4) ? sheet->boundsMax.z : sheet->boundsMin.z);
+            float w = 1.0f;
+            const Deki::Vector3 at = TransformPoint(toClip, p, w);
+            off[0] += at.x < -w;
+            off[1] += at.x > w;
+            off[2] += at.y < -w;
+            off[3] += at.y > w;
+            off[4] += w <= 0.0f;
+        }
+        for (const int count : off)
+        {
+            if (count == 8)
+            {
+                return;
+            }
+        }
+    }
+    else
+    {
+        return;
+    }
+
+    // The world turned over in the mirror's plane, then the camera's view:
+    // the image lands on the screen where the mirror shows it.
+    Deki::Mat4 turnedOver = Deki::Mat4::Identity();
+    turnedOver.m[1][1] = -1.0f;
+    turnedOver.m[3][1] = 2.0f * level;
+    const Deki::Mat4 view = Mul(m_View, turnedOver);
+    const Deki::Vector3 eye(m_Eye.x, 2.0f * level - m_Eye.y, m_Eye.z);
+
+    // Only what stands above the mirror is in it: the projection's near
+    // plane is laid along the mirror (Lengyel, "Oblique View Frustum Depth
+    // Projection and Clipping"), a little under it so the shore has no gap.
+    constexpr float kUnder = 0.1f;
+    const Deki::Vector3 normal = TransformDirection(view, Deki::Vector3(0.0f, 1.0f, 0.0f));
+    float w = 1.0f;
+    const Deki::Vector3 on = TransformPoint(view, Deki::Vector3(0.0f, level - kUnder, 0.0f), w);
+    const float plane[4] = { normal.x, normal.y, normal.z, -normal.Dot(on) };
+    Deki::Mat4 projection = m_Projection;
+    const auto sign = [](float v) { return v > 0.0f ? 1.0f : (v < 0.0f ? -1.0f : 0.0f); };
+    const float corner[4] = { (sign(plane[0]) + projection.m[2][0]) / projection.m[0][0],
+                              (sign(plane[1]) + projection.m[2][1]) / projection.m[1][1], -1.0f,
+                              (1.0f + projection.m[2][2]) / projection.m[3][2] };
+    const float along = plane[0] * corner[0] + plane[1] * corner[1] + plane[2] * corner[2] + plane[3] * corner[3];
+    if (along == 0.0f)
+    {
+        return;
+    }
+    const float fit = 2.0f / along;
+    projection.m[0][2] = plane[0] * fit;
+    projection.m[1][2] = plane[1] * fit;
+    projection.m[2][2] = plane[2] * fit + 1.0f;
+    projection.m[3][2] = plane[3] * fit;
+    const Deki::Mat4 viewProjection = Mul(projection, view);
+
+    // Half the frame's size, so half the detail does.
+    const float pixelsAtOne = m_PixelsAtOne * 0.5f;
+    const auto draw = [&](const Deki::Object* obj, const MeshComponent& mesh)
+    {
+        const Mesh3D* geometry = mesh.Resolve();
+        if (!geometry)
+        {
+            return;
+        }
+        const Deki::Mat4 model = ModelOf(obj);
+#ifdef DEKI_TRANSFORM_3D
+        const float scale = std::max(
+            { std::fabs(obj->GetWorldScaleX()), std::fabs(obj->GetWorldScaleY()), std::fabs(obj->GetWorldScaleZ()) });
+        const Deki::Mat4 normalMatrix = Mul(RotateZ(obj->GetWorldRotation()),
+                                            Mul(RotateY(obj->GetWorldRotationY()), RotateX(obj->GetWorldRotationX())));
+#else
+        const float scale = std::max(std::fabs(obj->GetWorldScaleX()), std::fabs(obj->GetWorldScaleY()));
+        const Deki::Mat4 normalMatrix = RotateZ(obj->GetWorldRotation());
+#endif
+        MeshView seen;
+        seen.toClip = Mul(viewProjection, model);
+        seen.eye = InObjectSpace(obj, eye);
+        seen.pixelsAtOne = pixelsAtOne;
+        geometry = mesh.ResolveSeen(seen, PixelsAcross(*geometry, model, scale) * 0.5f);
+        if (!geometry)
+        {
+            return;
+        }
+        BuildMaterials(mesh, m_Lit ? mesh.shading : ShadingModel::Unlit);
+        // Nothing laid over what is behind it: rain, a pane, the mirror's own edge.
+        for (const Material3D& material : m_Materials)
+        {
+            if (material.opacity < 1.0f)
+            {
+                return;
+            }
+        }
+        m_Backend->DrawMesh(*geometry, m_Materials.data(), static_cast<uint16_t>(m_Materials.size()), seen.toClip,
+                            normalMatrix, model);
+    };
+    m_Backend->BeginMirror(eye);
+    // The solid meshes, then the backdrops, which they hide parts of.
+    for (const bool backdrops : { false, true })
+    {
+        for (const Deki::Object* root : scene->GetObjects())
+        {
+            VisitActive(root,
+                        [&](const Deki::Object* obj)
+                        {
+                            const MeshComponent* mesh = obj->GetComponent<MeshComponent>();
+                            if (mesh && !mesh->mirrorsScene && !mesh->IsOverlay() && mesh->IsBackdrop() == backdrops)
+                            {
+                                draw(obj, *mesh);
+                            }
+                        });
+        }
+    }
+    m_Backend->EndMirror();
 }
 
 void Mesh3DPass::PlanShadows(const Deki::Object* sceneObject)
