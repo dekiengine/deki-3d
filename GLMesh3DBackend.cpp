@@ -1551,7 +1551,7 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
         {
             gl.Enable(gl::BLEND);
             gl.BlendFunc(gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
-            gl.DepthMask(gl::kFalse);
+            gl.DepthMask(material.hides && m_Config.depthWrite ? gl::kTrue : gl::kFalse);
         }
         else
         {

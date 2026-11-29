@@ -198,6 +198,10 @@ struct Material3D
     // so what is behind it must be drawn first. The GPU only: the software
     // rasteriser draws every material solid.
     float opacity = 1.0f;
+    // A material laid over (opacity below 1) that still hides what is drawn
+    // after it, as water does the sky and the rain beyond it: it writes
+    // depth where it is drawn, however little of it shows there.
+    bool hides = false;
     // With a texture that has a surface image (Texture3D::surface): the
     // impostor's card this material draws, as the pictures it is blended
     // from. The GPU only. Null draws the texture as any other.

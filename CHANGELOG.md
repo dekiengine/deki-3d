@@ -11,6 +11,10 @@ alongside one that has them.
 ## Unreleased
 
 ### Added
+- **A laid-over material that still hides**: `Material3D::hides` has a
+  material with `opacity` below 1 write depth where it is drawn, so what is
+  drawn after it stays behind it: water, over which the sky and the rain
+  beyond are not drawn.
 - **The frame before, for a shader**: `LastFrameAt(float4 at)` gives the
   colour the last frame had where a place in the world (w 1) or a way to look
   (w 0) was in it, and in its alpha how far that can be trusted (0 off the
