@@ -15,6 +15,7 @@
 #include "deki-rendering/PixelFormat.h"
 
 #include <deki/LogSystem.h>
+#include <deki/providers/FileSystem.h>
 #include <deki/Time.h>
 
 #include <algorithm>
@@ -248,9 +249,9 @@ public:
         GLint picture[9];
         GLint textures, shaderTexture[Material3D::kShaderTextures], shaderArray;
         GLint haze, hazeSun, hazeToward, eye, hazed;
-        GLint cloudShade, inMirror, cloudPlace, cloudMap, shadowClouded;
+        GLint cloudShade, inMirror, cloudPlace, cloudMap, shadowClouded, cloudThrough;
         GLint weathered, weather, snowWhite, laidOver;
-        GLint lastFrame, lastFrameAt, mirror, waterLevel;
+        GLint lastFrame, lastFrameAt, mirror, waterLevel, graded, grade, gradeLift;
     };
     struct Program
     {
@@ -281,6 +282,7 @@ public:
         uint8_t own = 0;          // the shader's own switch (Material3D::shaderVariant)
         bool affine = false;      // texturing without perspective correction (RasterConfig::perspectiveCorrect)
         bool mirror = false;      // drawn into the mirror image (BeginMirror)
+        bool graded = false;      // the frame has a colour grade (RasterConfig::grade)
 
         uint32_t Key() const
         {
@@ -288,7 +290,7 @@ public:
                    static_cast<uint32_t>(texMode & 7u) << 4 | static_cast<uint32_t>(shadowMaps & 3u) << 7 |
                    (cloudShade ? 1u : 0u) << 9 | static_cast<uint32_t>(weathered & 3u) << 10 |
                    (laidOver ? 1u : 0u) << 12 | static_cast<uint32_t>(own & 3u) << 13 | (affine ? 1u : 0u) << 15 |
-                   (mirror ? 1u : 0u) << 16;
+                   (mirror ? 1u : 0u) << 16 | (graded ? 1u : 0u) << 17;
         }
     };
 
@@ -304,10 +306,12 @@ public:
             // variant's high bits fell on the revision's and one shader drew
             // with another's program.
             const uint64_t key = static_cast<uint64_t>(shader->Revision()) << 32 | variant.Key();
+            m_ShadersSeen.push_back(shader);
             auto [it, fresh] = m_Custom.try_emplace(key);
             if (fresh)
             {
                 it->second = Link(shader, variant.cutout, &variant);  // id 0 when it failed: said once
+                WarmLater(shader, variant);
             }
             if (it->second.id)
             {
@@ -318,8 +322,48 @@ public:
         if (fresh)
         {
             it->second = Link(nullptr, variant.cutout, &variant);
+            WarmLater(nullptr, variant);
         }
         return it->second.id ? it->second : (variant.cutout ? m_BuiltinCutout : m_Builtin);
+    }
+
+    /// Makes one of the programs waiting to be made ahead of their use
+    /// (WarmLater), in a frame that made none for a mesh: called once a
+    /// frame, with the context current.
+    void WarmOne()
+    {
+        const bool busy = m_LinkedThisFrame;
+        m_LinkedThisFrame = false;
+        for (size_t i = 0; !busy && i < m_Warm.size(); ++i)
+        {
+            const Warm warm = m_Warm[i];
+            // Only a shader a mesh drew with this frame: it is still loaded.
+            if (warm.shader &&
+                std::find(m_ShadersSeen.begin(), m_ShadersSeen.end(), warm.shader) == m_ShadersSeen.end())
+            {
+                continue;
+            }
+            m_Warm.erase(m_Warm.begin() + static_cast<std::ptrdiff_t>(i));
+            if (warm.shader)
+            {
+                const uint64_t key = static_cast<uint64_t>(warm.shader->Revision()) << 32 | warm.variant.Key();
+                auto [it, fresh] = m_Custom.try_emplace(key);
+                if (fresh)
+                {
+                    it->second = Link(warm.shader, warm.variant.cutout, &warm.variant);
+                }
+            }
+            else
+            {
+                auto [it, fresh] = m_BuiltinVariants.try_emplace(warm.variant.Key());
+                if (fresh)
+                {
+                    it->second = Link(nullptr, warm.variant.cutout, &warm.variant);
+                }
+            }
+            break;
+        }
+        m_ShadersSeen.clear();
     }
 
     /// Everything a batch needs bound, once per batch.
@@ -657,34 +701,44 @@ private:
                 FixUniform(*text, "uVariant", variant->own);
                 FixUniform(*text, "uAffine", variant->affine ? 1 : 0);
                 FixUniform(*text, "uInMirror", variant->mirror ? 1 : 0);
+                FixUniform(*text, "uGraded", variant->graded ? 1 : 0);
                 // Not uTextures: with it written in, the Mali-G31's driver
                 // (r20p0) faults on the ground's program, reading address 0.
             }
         }
 
         const char* what = shader ? "a mesh's shader" : "the built-in mesh shader";
-        const GLuint vs = Compile(gl::VERTEX_SHADER, vertex, what);
-        const GLuint fs = vs ? Compile(gl::FRAGMENT_SHADER, fragment, what) : 0;
         Program program;
-        if (!vs || !fs)
+        // As the driver kept it the last time this text was linked, if it
+        // was: loading it takes a few milliseconds where compiling takes a
+        // small GPU a fifth of a second and more.
+        const uint64_t kept = KeptName(vertex, fragment);
+        program.id = LoadKept(kept);
+        if (!program.id)
         {
+            const GLuint vs = Compile(gl::VERTEX_SHADER, vertex, what);
+            const GLuint fs = vs ? Compile(gl::FRAGMENT_SHADER, fragment, what) : 0;
+            if (!vs || !fs)
+            {
+                m_GL.DeleteShader(vs);
+                return program;
+            }
+            program.id = m_GL.CreateProgram();
+            m_GL.AttachShader(program.id, vs);
+            m_GL.AttachShader(program.id, fs);
+            m_GL.LinkProgram(program.id);
             m_GL.DeleteShader(vs);
-            return program;
-        }
-        program.id = m_GL.CreateProgram();
-        m_GL.AttachShader(program.id, vs);
-        m_GL.AttachShader(program.id, fs);
-        m_GL.LinkProgram(program.id);
-        m_GL.DeleteShader(vs);
-        m_GL.DeleteShader(fs);
-        GLint linked = 0;
-        m_GL.GetProgramiv(program.id, gl::LINK_STATUS, &linked);
-        if (!linked)
-        {
-            ReportLog(program.id, false, what);
-            m_GL.DeleteProgram(program.id);
-            program.id = 0;
-            return program;
+            m_GL.DeleteShader(fs);
+            GLint linked = 0;
+            m_GL.GetProgramiv(program.id, gl::LINK_STATUS, &linked);
+            if (!linked)
+            {
+                ReportLog(program.id, false, what);
+                m_GL.DeleteProgram(program.id);
+                program.id = 0;
+                return program;
+            }
+            Keep(kept, program.id);
         }
         // The compiler keeps the uniforms in one struct, `u`, and names a
         // texture as the shader does (deki-editor's ShaderCompiler.h).
@@ -723,7 +777,11 @@ private:
         program.u.hazed = at("u.uHazed");
         program.u.cloudShade = at("u.uCloudShade");
         program.u.inMirror = at("u.uInMirror");
+        program.u.cloudThrough = at("u.uCloudThrough");
         program.u.waterLevel = at("u.uWaterLevel");
+        program.u.graded = at("u.uGraded");
+        program.u.grade = at("u.uGrade");
+        program.u.gradeLift = at("u.uGradeLift");
         program.u.cloudPlace = at("u.uCloudPlace");
         program.u.shadowClouded = at("u.uShadowClouded");
         program.u.weathered = at("u.uWeathered");
@@ -776,6 +834,127 @@ private:
         program.readsTime =
             vertex.find("u.uTime") != std::string::npos || fragment.find("u.uTime") != std::string::npos;
         return program;
+    }
+
+    // Linked programs kept between runs, each a file of the game's own
+    // (F:/programs/): what the driver hands back for a linked program
+    // (glGetProgramBinary), under a name made of its two texts and of the
+    // driver, as another driver's is of no use. Only on OpenGL ES: a
+    // desktop compiles in no time. 0 for none kept.
+    static constexpr uint32_t kKeptMagic = 0x42504B44u;  // "DKPB"
+
+    uint64_t KeptName(const std::string& vertex, const std::string& fragment)
+    {
+        if (!m_Context->IsES() || !m_GL.GetProgramBinary || !m_GL.ProgramBinary)
+        {
+            return 0;
+        }
+        uint64_t name = 14695981039346656037ull;
+        const auto mix = [&](const char* text, size_t length)
+        {
+            for (size_t i = 0; i < length; ++i)
+            {
+                name = (name ^ static_cast<uint8_t>(text[i])) * 1099511628211ull;
+            }
+        };
+        mix(vertex.data(), vertex.size());
+        mix("|", 1);
+        mix(fragment.data(), fragment.size());
+        for (const GLenum which : { gl::RENDERER, gl::VERSION })
+        {
+            const char* said = reinterpret_cast<const char*>(m_GL.GetString(which));
+            mix(said ? said : "", said ? std::strlen(said) : 0);
+        }
+        return name | 1u;
+    }
+
+    static void KeptPath(uint64_t name, char* path, size_t room)
+    {
+        std::snprintf(path, room, "F:/programs/%016llx.bin", static_cast<unsigned long long>(name));
+    }
+
+    GLuint LoadKept(uint64_t name)
+    {
+        if (!name)
+        {
+            return 0;
+        }
+        char path[48];
+        KeptPath(name, path, sizeof(path));
+        Deki::IFileSystem* files = Deki::FileSystem::GetFileSystemForPath(path);
+        if (!files || !files->FileExists(path))
+        {
+            return 0;
+        }
+        Deki::IFileSystem::FileHandle file = files->OpenFile(path, Deki::IFileSystem::OpenMode::ReadBinary);
+        if (!file)
+        {
+            return 0;
+        }
+        uint32_t head[3] = {};  // the magic, the driver's format, the bytes
+        std::vector<uint8_t> binary;
+        bool read = files->ReadFile(file, head, sizeof(head)) == sizeof(head) && head[0] == kKeptMagic && head[2] > 0 &&
+                    head[2] < (8u << 20);
+        if (read)
+        {
+            binary.resize(head[2]);
+            read = files->ReadFile(file, binary.data(), binary.size()) == binary.size();
+        }
+        files->CloseFile(file);
+        if (!read)
+        {
+            return 0;
+        }
+        const GLuint id = m_GL.CreateProgram();
+        m_GL.ProgramBinary(id, head[1], binary.data(), static_cast<GLsizei>(binary.size()));
+        GLint linked = 0;
+        m_GL.GetProgramiv(id, gl::LINK_STATUS, &linked);
+        // A driver may refuse one it made before, and says so with an error.
+        while (m_GL.GetError() != 0)
+        {
+        }
+        if (!linked)
+        {
+            m_GL.DeleteProgram(id);
+            return 0;
+        }
+        return id;
+    }
+
+    void Keep(uint64_t name, GLuint id)
+    {
+        if (!name)
+        {
+            return;
+        }
+        constexpr GLenum kProgramBinaryLength = 0x8741;
+        GLint length = 0;
+        m_GL.GetProgramiv(id, kProgramBinaryLength, &length);
+        if (length <= 0)
+        {
+            return;
+        }
+        std::vector<uint8_t> binary(static_cast<size_t>(length));
+        GLsizei written = 0;
+        GLenum format = 0;
+        m_GL.GetProgramBinary(id, length, &written, &format, binary.data());
+        if (m_GL.GetError() != 0 || written <= 0)
+        {
+            return;
+        }
+        char path[48];
+        KeptPath(name, path, sizeof(path));
+        Deki::IFileSystem* files = Deki::FileSystem::GetFileSystemForPath(path);
+        Deki::IFileSystem::FileHandle file =
+            files ? files->OpenFile(path, Deki::IFileSystem::OpenMode::WriteBinary) : nullptr;
+        if (!file)
+        {
+            return;
+        }
+        const uint32_t head[3] = { kKeptMagic, format, static_cast<uint32_t>(written) };
+        files->WriteFile(file, head, sizeof(head));
+        files->WriteFile(file, binary.data(), static_cast<size_t>(written));
+        files->CloseFile(file);
     }
 
     GLuint Compile(GLenum type, const std::string& source, const char* what)
@@ -871,6 +1050,34 @@ private:
     // By shader revision and variant (the revision shifted past the key's 32 bits);
     // one that did not build keeps id 0.
     std::unordered_map<uint64_t, Program> m_Custom;
+    // Programs to make ahead of their use: a material's for the weathers it
+    // is not in yet. A change of weather needs every material's program
+    // anew at once, which made on the spot stalls the game for a second or
+    // two on a small GPU; made one a frame beforehand, it shows as nothing.
+    struct Warm
+    {
+        const DekiRendering::ShaderAsset* shader;
+        Variant variant;
+    };
+    std::vector<Warm> m_Warm;
+    std::vector<const DekiRendering::ShaderAsset*> m_ShadersSeen;  // this frame's
+    bool m_LinkedThisFrame = false;
+
+    /// Queues the programs `shader` will need in another weather than
+    /// `variant`'s: dry, wet and under snow.
+    void WarmLater(const DekiRendering::ShaderAsset* shader, const Variant& variant)
+    {
+        m_LinkedThisFrame = true;
+        for (uint8_t weathered = 0; weathered < 3; ++weathered)
+        {
+            if (weathered != variant.weathered)
+            {
+                Warm warm{ shader, variant };
+                warm.variant.weathered = weathered;
+                m_Warm.push_back(warm);
+            }
+        }
+    }
     GLuint m_VertexArray = 0;
     GLuint m_ScratchBuffers[2] = { 0, 0 };
     // One for each unit BindTexture binds to: the material's, its shader's
@@ -1578,6 +1785,8 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
         variant.weathered = weather.snow > 0.0f ? 2 : (weather.wet > 0.0f ? 1 : 0);
         variant.affine = !m_Config.perspectiveCorrect;
         variant.mirror = m_Mirror;
+        // Not in the mirror image: what reads it is graded, and that once.
+        variant.graded = !m_Mirror && !m_Config.grade.Neutral();
         const GLDevice::Program& program = m_Device.ProgramFor(material.shader, variant);
         const GLDevice::Uniforms& u = program.u;
         if (m_Program != &program)
@@ -1637,7 +1846,20 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
             // Written into a variant's text; set for a program made without one.
             gl.Uniform1i(u.cloudShade, variant.cloudShade ? 1 : 0);
             gl.Uniform1i(u.inMirror, variant.mirror ? 1 : 0);
+            // Under the clouds all alike, where the map is not read.
+            const bool clouded = clouds.map && clouds.map->Valid() && clouds.perMetre > 0.0f;
+            gl.Uniform1f(u.cloudThrough,
+                         clouded && !variant.cloudShade ? std::min(std::max(clouds.through, 0.0f), 1.0f) : 1.0f);
             gl.Uniform1f(u.waterLevel, m_Config.waterLevel);
+            gl.Uniform1i(u.graded, variant.graded ? 1 : 0);
+            {
+                // (grey + (colour - grey) * saturation - 0.5) * contrast + 0.5, the
+                // colour's part and its grey's apart.
+                const Grade3D& grade = m_Config.grade;
+                const float grey = (1.0f - grade.saturation) * grade.contrast;
+                gl.Uniform4f(u.grade, 0.299f * grey, 0.587f * grey, 0.114f * grey, grade.saturation * grade.contrast);
+                gl.Uniform1f(u.gradeLift, 0.5f - 0.5f * grade.contrast);
+            }
             gl.Uniform1i(u.weathered, variant.weathered);
             {
                 // What the shader would otherwise work out for every pixel.
@@ -1827,6 +2049,12 @@ bool GLMesh3DBackend::ReadTarget(std::vector<uint8_t>& rgba, int32_t& width, int
 
 void GLMesh3DBackend::EndFrame()
 {
+    if (m_Ready && m_Drawn && m_Device.MakeCurrent())
+    {
+        // A program for a weather to come, while this frame's are all made.
+        m_Device.WarmOne();
+        m_Program = nullptr;
+    }
     if (m_Ready && m_Drawn && m_WantLastFrame && m_Device.MakeCurrent())
     {
         KeepLastFrame();

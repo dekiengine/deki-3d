@@ -104,6 +104,14 @@ public:
         (void)out;
         return false;
     }
+
+    /// The colour grade a backdrop gives the frame: a sky's look. False for
+    /// none.
+    virtual bool ProvideGrade(Grade3D& out) const
+    {
+        (void)out;
+        return false;
+    }
 };
 
 }  // namespace Deki3D

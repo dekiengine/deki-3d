@@ -149,6 +149,9 @@ struct RasterConfig
     /// only; Mesh3DPass sets the scene's.
     Weather3D weather;
 
+    /// The frame's colour grade. The GPU only; Mesh3DPass sets the scene's.
+    Grade3D grade;
+
     /// The height of the scene's water (MeshComponent's levelWater), which
     /// a GPU's shaders read as uWaterLevel; far below everything without
     /// any. Mesh3DPass sets the scene's.

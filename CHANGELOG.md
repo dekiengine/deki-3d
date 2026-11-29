@@ -11,6 +11,15 @@ alongside one that has them.
 ## Unreleased
 
 ### Added
+- **A colour grade for the frame**: a backdrop gives one
+  (`MeshSourceComponent::ProvideGrade`, `Grade3D`: how strong the colours,
+  how far apart lights and darks), and every mesh, the sky and the haze are
+  drawn through it, last of all. In a program made for it, so a frame
+  without one pays nothing. deki-sky's Look sets it.
+- **Light under the clouds for what reads no shade**: a material no shadow
+  falls on takes of the directional lights what gets through the clouds all
+  over (`CloudShade3D::through`), worked out at its corners. Water no longer
+  stays sunlit under a storm.
 - **Mirror images**: for a mesh that is a level mirror, as water is
   (`MeshComponent::mirrorsScene`, which deki-terrain's Water sets), a GPU
   draws the scene's mirror image before the frame, at half its size: every
@@ -146,6 +155,16 @@ alongside one that has them.
   impostor's picture comes in this way.
 
 ### Changed
+- **A change of weather no longer stalls, and a game starts sooner**: on
+  OpenGL ES a linked program is kept between runs as the driver hands it
+  back (`glGetProgramBinary`), a file of the game's own under
+  `F:/programs/`, named by its text and the driver. Linking one takes the
+  RG40XX H 130 to 490 ms and a tour of the weathers makes 60; loaded, the
+  same tour holds 30 frames a second throughout, where it fell to 8 for
+  seconds, and the six seconds of stutter at the start are gone. The first
+  run after a new build still makes them. A material's programs for the
+  weathers it is not in yet (dry, wet, under snow) are also made ahead, one
+  a frame, so that first run's are not all made at the turn.
 - **A material no shadow falls on costs less to draw**: a pixel of it reads
   its light as one value, not as the four that shadows and the clouds' shade
   need apart. About a tenth of a heavy shader's cost on a Mali-G31.

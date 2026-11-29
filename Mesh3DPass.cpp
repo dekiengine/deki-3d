@@ -376,6 +376,10 @@ void Mesh3DPass::Start(const Deki::Object* sceneObject)
         {
             m_Config.weather = Weather3D{};
         }
+        if (!backdrop->ProvideGrade(m_Config.grade))
+        {
+            m_Config.grade = Grade3D{};
+        }
     }
     if (const MeshComponent* water =
             FindInScene<MeshComponent>(sceneObject, [](const MeshComponent& mesh) { return mesh.levelWater; }))

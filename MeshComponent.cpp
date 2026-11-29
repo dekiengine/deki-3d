@@ -237,6 +237,13 @@ bool MeshComponent::ProvideWeather(Deki3D::Weather3D& out) const
     return source && source->ProvideWeather(out);
 }
 
+bool MeshComponent::ProvideGrade(Deki3D::Grade3D& out) const
+{
+    const Deki::Object* owner = GetOwner();
+    const MeshSourceComponent* source = owner ? owner->GetComponent<MeshSourceComponent>() : nullptr;
+    return source && source->ProvideGrade(out);
+}
+
 bool MeshComponent::ProvideCloudShade(Deki3D::CloudShade3D& out) const
 {
     const Deki::Object* owner = GetOwner();

@@ -84,6 +84,9 @@ uniform int uCloudShade;
 // does not show.
 uniform int uInMirror;
 uniform float3 uCloudPlace;
+// How much of the directional lights' light a mesh that does not read the
+// clouds' shade takes: what gets through the clouds all over, 1 without any.
+uniform float uCloudThrough;
 uniform float2 uShadowClouded;   // 1 for a shadow map whose light is directional, which the clouds hold back
 // The frame before this one (uLastFrame): the world to its clip space, all
 // zero while there is none.
@@ -94,6 +97,13 @@ uniform float4x4 uLastFrameAt;
 // surface settled snow covers (w); and snow's white, lifted by as much as
 // the wet darkens the light.
 uniform int uWeathered;
+// The frame's colour grade (Mesh3D.h's Grade3D): whether there is one
+// (written into the program), and the grade worked out as far as it can be
+// without the colour: what the colour is multiplied by (a), and what its
+// grey, each channel's share (rgb), adds to that; uGradeLift is added last.
+uniform int uGraded;
+uniform float4 uGrade;
+uniform float uGradeLift;
 // The height of the scene's water (MeshComponent's levelWater), in the
 // world; far below everything in a scene without any.
 uniform float uWaterLevel;
@@ -277,9 +287,10 @@ void LightPieces(float3 position, float3 normal, out float3 open, out float3 sun
         const float4 at = uLightPosition[i];
         const float3 travels = uLightDirection[i].xyz;
         float3 toward = -travels;
-        float share = 1.0;
+        float share = uCloudThrough;
         if (at.w > 0.5)
         {
+            share = 1.0;
             toward = at.xyz - position;
             const float range = uLightDirection[i].w;
             const float d2 = dot(toward, toward);
@@ -721,7 +732,14 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
     // The haze over it; solid unless the material is laid over what is
     // drawn already, its colour then already multiplied by how much shows.
     const float opacity = uOpacity * shows;
-    return float4((shaded * (1.0 - i.haze.a) + i.haze.rgb) * opacity, opacity);
+    float3 seen = shaded * (1.0 - i.haze.a) + i.haze.rgb;
+    // The frame's colour grade, last of all, so it is the same over every
+    // mesh, the sky and the haze.
+    if (uGraded != 0)
+    {
+        seen = seen * uGrade.a + (dot(seen, uGrade.rgb) + uGradeLift);
+    }
+    return float4(seen * opacity, opacity);
 }
 )";
 

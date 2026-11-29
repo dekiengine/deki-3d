@@ -126,6 +126,9 @@ public:
     /// The weather on the surfaces (MeshSourceComponent::ProvideWeather);
     /// false for none.
     bool ProvideWeather(Deki3D::Weather3D& out) const;
+    /// The frame's colour grade (MeshSourceComponent::ProvideGrade); false
+    /// for none.
+    bool ProvideGrade(Deki3D::Grade3D& out) const;
 
     /// Returns false, so the 2D path draws nothing: Mesh3DPass rasterises the
     /// mesh instead. The component derives from RendererComponent because that

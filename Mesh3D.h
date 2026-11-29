@@ -256,6 +256,19 @@ struct Haze3D
     Deki::Vector3 toward = Deki::Vector3(0.0f, 1.0f, 0.0f);     // towards the sun, a unit vector in the world
 };
 
+/// The frame's colour grade: how strong its colours are and how far apart
+/// its lights and darks, 1 each for as they are. A backdrop gives it
+/// (MeshSourceComponent::ProvideGrade), a sky's look; every mesh on the GPU
+/// is drawn through it, in a program made for it, so a frame without one
+/// pays nothing.
+struct Grade3D
+{
+    float saturation = 1.0f;
+    float contrast = 1.0f;
+
+    bool Neutral() const { return saturation == 1.0f && contrast == 1.0f; }
+};
+
 /// The weather on the scene's surfaces: how wet they are, and how much snow
 /// lies on what faces up, each 0 to 1. A backdrop gives it
 /// (MeshSourceComponent::ProvideWeather); lit meshes on the GPU take it:
@@ -276,6 +289,10 @@ struct CloudShade3D
     float perMetre = 0.0f;           // repeats of the map a metre of world x and z; 0 for no shade
     float offsetX = 0.0f;            // where the world's x = 0, z = 0 falls on it, in repeats
     float offsetZ = 0.0f;
+    // How much of the light gets through it all over, 0 to 1: what a
+    // material no shadow falls on (Material3D::shadowed off) takes of the
+    // directional lights, as it does not read the map.
+    float through = 1.0f;
 };
 
 /// A range of the index buffer drawn with one material, like one draw call.
