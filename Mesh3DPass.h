@@ -70,6 +70,7 @@ private:
     void DrawBackdrops();
     /// Draws the batch's overlays, after its backdrops.
     void DrawOverlays();
+    void DrawLaidOver();
     /// A step of the frame the Frame Debugger takes (deki-rendering's
     /// FrameDebug.h): what `name` drew, with the picture it drew into.
     void DebugStep(const char* name, const Deki::Object* obj, const Mesh3D& geometry, size_t materials,
@@ -163,6 +164,7 @@ private:
         const Mesh3D* geometry;
         std::vector<Material3D> materials;
         Deki::Mat4 mvp, normalMatrix, model;
+        float distance = 0.0f;  // of its middle from the eye, for the ones laid over
     };
     std::vector<Backdrop> m_Backdrops;
     size_t m_BackdropCount = 0;
@@ -170,6 +172,12 @@ private:
     // backdrops, the same way.
     std::vector<Backdrop> m_Overlays;
     size_t m_OverlayCount = 0;
+    // The batch's meshes with a material laid over what is behind it
+    // (Material3D::opacity below 1), as water is: drawn after the solid
+    // meshes and the backdrops, the farthest first, so what shows through
+    // them is there already wherever they are in the hierarchy.
+    std::vector<Backdrop> m_LaidOver;
+    size_t m_LaidOverCount = 0;
 };
 
 }  // namespace Deki3D

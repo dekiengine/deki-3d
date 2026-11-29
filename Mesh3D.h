@@ -194,8 +194,10 @@ struct Material3D
     bool alphaTest = false;  // discard texels the texture calls holes
     // 1 is solid. Below 1 the material is laid over what is drawn already,
     // this much of it showing, times what its shader's Shade gives as alpha
-    // for each pixel, and hides nothing drawn after it (it writes no depth),
-    // so what is behind it must be drawn first. The GPU only: the software
+    // for each pixel, and hides nothing drawn after it (it writes no depth).
+    // Mesh3DPass draws a mesh with one after the solid meshes and the
+    // backdrops, the farthest first, so what is behind it is there already;
+    // a caller drawing by hand draws it last. The GPU only: the software
     // rasteriser draws every material solid.
     float opacity = 1.0f;
     // A material laid over (opacity below 1) that still hides what is drawn

@@ -263,6 +263,7 @@ void Mesh3DPass::BeginFrame(DekiRendering::RenderContext& ctx)
     m_Pending = false;
     m_BackdropCount = 0;
     m_OverlayCount = 0;
+    m_LaidOverCount = 0;
 
     if (!ctx.camera || !ctx.buffer || ctx.width <= 0 || ctx.height <= 0)
     {
@@ -737,9 +738,25 @@ void Mesh3DPass::DrawOverlays()
     m_OverlayCount = 0;
 }
 
+void Mesh3DPass::DrawLaidOver()
+{
+    // The farthest first: each is laid over the ones behind it.
+    std::sort(m_LaidOver.begin(), m_LaidOver.begin() + static_cast<std::ptrdiff_t>(m_LaidOverCount),
+              [](const Backdrop& a, const Backdrop& b) { return a.distance > b.distance; });
+    for (size_t i = 0; i < m_LaidOverCount; ++i)
+    {
+        const Backdrop& laid = m_LaidOver[i];
+        m_Backend->DrawMesh(*laid.geometry, laid.materials.data(), static_cast<uint16_t>(laid.materials.size()),
+                            laid.mvp, laid.normalMatrix, laid.model);
+        DebugStep("3D laid over", nullptr, *laid.geometry, laid.materials.size(), nullptr, 0.0f);
+    }
+    m_LaidOverCount = 0;
+}
+
 void Mesh3DPass::EndBatch()
 {
     DrawBackdrops();
+    DrawLaidOver();
     DrawOverlays();
     m_Backend->EndFrame();
     // Where the 2D is drawn on the GPU, what the batch wrote into the buffer
@@ -907,12 +924,21 @@ void Mesh3DPass::Execute(Deki::Object* obj, DekiRendering::RenderContext& ctx)
     }
 
     // A backdrop waits for the batch's other meshes, which hide parts of it,
-    // and an overlay for the backdrops too, which it is laid over.
+    // and an overlay for the backdrops too, which it is laid over. So does a
+    // mesh with a material laid over what is behind it, as water is: what
+    // shows through it must be drawn first, and where it is in the hierarchy
+    // should not decide that.
     const bool overlay = drawsMesh && mesh->IsOverlay();
-    if (drawsMesh && (mesh->IsBackdrop() || overlay))
+    const bool backdropped = drawsMesh && mesh->IsBackdrop();
+    bool laidOver = false;
+    for (size_t i = 0; drawsMesh && !overlay && !backdropped && i < m_Materials.size(); ++i)
     {
-        std::vector<Backdrop>& list = overlay ? m_Overlays : m_Backdrops;
-        size_t& count = overlay ? m_OverlayCount : m_BackdropCount;
+        laidOver = laidOver || m_Materials[i].opacity < 1.0f;
+    }
+    if (drawsMesh && (backdropped || overlay || laidOver))
+    {
+        std::vector<Backdrop>& list = overlay ? m_Overlays : (laidOver ? m_LaidOver : m_Backdrops);
+        size_t& count = overlay ? m_OverlayCount : (laidOver ? m_LaidOverCount : m_BackdropCount);
         if (count == list.size())
         {
             list.emplace_back();
@@ -923,6 +949,9 @@ void Mesh3DPass::Execute(Deki::Object* obj, DekiRendering::RenderContext& ctx)
         backdrop.mvp = Mul(m_ViewProjection, model);
         backdrop.normalMatrix = normalMatrix;
         backdrop.model = model;
+        float w = 1.0f;
+        TransformPoint(backdrop.mvp, (geometry->boundsMin + geometry->boundsMax) * 0.5f, w);
+        backdrop.distance = w;
         m_Pending = true;
         return;
     }
