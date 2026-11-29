@@ -137,6 +137,10 @@ struct RasterConfig
     Haze3D haze;
     Deki::Vector3 eye;
 
+    /// The world to the camera's clip space. A GPU backend keeps it with the
+    /// frame it hands the next one's shaders (uLastFrame). Mesh3DPass sets it.
+    Deki::Mat4 toClip;
+
     /// The shade the scene's clouds cast on the directional lights' light.
     /// Mesh3DPass sets the scene's.
     CloudShade3D clouds;

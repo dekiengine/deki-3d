@@ -357,6 +357,7 @@ void Mesh3DPass::Start(const Deki::Object* sceneObject)
     // The haze a backdrop gives the scene: a sky's horizon colour.
     m_Config.haze = Haze3D{};
     m_Config.eye = eye;
+    m_Config.toClip = m_ViewProjection;
     if (const MeshComponent* backdrop =
             FindInScene<MeshComponent>(sceneObject, [](const MeshComponent& mesh) { return mesh.IsBackdrop(); }))
     {

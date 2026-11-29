@@ -11,6 +11,16 @@ alongside one that has them.
 ## Unreleased
 
 ### Added
+- **The frame before, for a shader**: `LastFrameAt(float4 at)` gives the
+  colour the last frame had where a place in the world (w 1) or a way to look
+  (w 0) was in it, and in its alpha how far that can be trusted (0 off the
+  screen and while there is none). For water that mirrors the scene or glass
+  that bends it, without drawing anything twice. The GPU keeps the frame, at
+  half its size, only while a shader that reads it is drawn
+  (`uLastFrame`, `uLastFrameAt`; `RasterConfig::toClip`). Drawing into the
+  presenter's frame, it is copied when the frame is shown
+  (`GLPresenter::KeepFrameWhenShown`): about 0.2 M GPU cycles a frame on the
+  RG40XX H, against 0.8 M copied in the middle of the frame.
 - **The ambient from above and below**: `RasterConfig::ambientGround`, the
   ambient on what faces down, blended to `ambient` on what faces up
   (`AmbientAt`). Shaders get `uAmbientGround`. Set from an ambient Light that

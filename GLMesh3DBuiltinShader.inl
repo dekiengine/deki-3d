@@ -53,6 +53,7 @@ struct GlobalParams_std140
     int uCloudShade;
     vec3 uCloudPlace;
     vec2 uShadowClouded;
+    mat4 uLastFrameAt;
     int uWeathered;
     vec4 uWeather;
     vec3 uSnowWhite;
@@ -384,6 +385,7 @@ struct GlobalParams_std140
     int uCloudShade;
     vec3 uCloudPlace;
     vec2 uShadowClouded;
+    mat4 uLastFrameAt;
     int uWeathered;
     vec4 uWeather;
     vec3 uSnowWhite;
@@ -1346,6 +1348,7 @@ struct GlobalParams_std140
     int uCloudShade;
     vec3 uCloudPlace;
     vec2 uShadowClouded;
+    mat4 uLastFrameAt;
     int uWeathered;
     vec4 uWeather;
     vec3 uSnowWhite;
@@ -1675,6 +1678,7 @@ struct GlobalParams_std140
     int uCloudShade;
     vec3 uCloudPlace;
     vec2 uShadowClouded;
+    mat4 uLastFrameAt;
     int uWeathered;
     vec4 uWeather;
     vec3 uSnowWhite;
@@ -2639,6 +2643,7 @@ struct GlobalParams_std140
     int uCloudShade;
     vec3 uCloudPlace;
     vec2 uShadowClouded;
+    mat4 uLastFrameAt;
     int uWeathered;
     vec4 uWeather;
     vec3 uSnowWhite;
@@ -3621,6 +3626,7 @@ struct GlobalParams_std140
     int uCloudShade;
     vec3 uCloudPlace;
     vec2 uShadowClouded;
+    mat4 uLastFrameAt;
     int uWeathered;
     vec4 uWeather;
     vec3 uSnowWhite;

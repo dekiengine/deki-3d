@@ -250,6 +250,7 @@ public:
         GLint haze, hazeSun, hazeToward, eye, hazed;
         GLint cloudShade, cloudPlace, cloudMap, shadowClouded;
         GLint weathered, weather, snowWhite, laidOver;
+        GLint lastFrame, lastFrameAt;
     };
     struct Program
     {
@@ -259,6 +260,8 @@ public:
         // uniforms are one struct, and some drivers (Mesa) keep every member
         // of a struct that is used at all.
         bool readsTime = false;
+        // Whether it reads the frame before (uLastFrame), which is kept only for those that do.
+        bool readsLastFrame = false;
     };
 
     /// What a program is made for: the values a material fixes, written
@@ -440,6 +443,8 @@ public:
     static constexpr int kArrayUnit = kFirstShaderTextureUnit + Material3D::kShaderTextures;
     /// The clouds' shade (RasterConfig::clouds): after the array.
     static constexpr int kCloudUnit = kArrayUnit + 1;
+    /// The frame before (uLastFrame): after the clouds' shade.
+    static constexpr int kLastFrameUnit = kCloudUnit + 1;
 
     /// Binds array texture `tex` (Texture3D::layers) to kArrayUnit, uploading
     /// it the first time; the active unit is 0 after. False when it cannot
@@ -712,6 +717,9 @@ private:
         program.u.weather = at("u.uWeather");
         program.u.snowWhite = at("u.uSnowWhite");
         program.u.cloudMap = at("uCloudShadeMap");
+        program.u.lastFrame = at("uLastFrame");
+        program.u.lastFrameAt = at("u.uLastFrameAt");
+        program.readsLastFrame = program.u.lastFrame >= 0;
         // Each sampler on its own unit, from the start: a colour and a shadow
         // sampler on one unit is an error at the first draw.
         m_GL.UseProgram(program.id);
@@ -728,6 +736,7 @@ private:
         program.u.shaderArray = at("uTextureArray");
         m_GL.Uniform1i(program.u.shaderArray, kArrayUnit);
         m_GL.Uniform1i(program.u.cloudMap, kCloudUnit);
+        m_GL.Uniform1i(program.u.lastFrame, kLastFrameUnit);
         // An array is a struct of its own, its elements in `data`.
         char name[48];
         for (int l = 0; l < RasterConfig::kMaxLights; ++l)
@@ -1106,6 +1115,63 @@ void GLMesh3DBackend::ReleaseTargets()
     gl.DeleteRenderbuffers(2, renderbuffers);
     m_Framebuffer = m_ColorBuffer = m_DepthBuffer = 0;
     m_TargetWidth = m_TargetHeight = 0;
+    if (m_LastFrameFramebuffer)
+    {
+        gl.DeleteFramebuffers(1, &m_LastFrameFramebuffer);
+        gl.DeleteTextures(1, &m_LastFrameTexture);
+    }
+    m_LastFrameFramebuffer = m_LastFrameTexture = 0;
+    m_LastFrameWidth = m_LastFrameHeight = 0;
+    m_LastFrameKept = false;
+}
+
+void GLMesh3DBackend::KeepLastFrame()
+{
+    const GL& gl = m_Device.gl();
+    const int32_t width = std::max(m_Width / 2, 1);
+    const int32_t height = std::max(m_Height / 2, 1);
+    // The framebuffer being drawn into: the presenter's frame, or this
+    // backend's own.
+    constexpr GLenum kDrawFramebufferBinding = 0x8CA6;
+    GLint drawn = 0;
+    gl.GetIntegerv(kDrawFramebufferBinding, &drawn);
+    if (!m_LastFrameFramebuffer || width != m_LastFrameWidth || height != m_LastFrameHeight)
+    {
+        if (!m_LastFrameFramebuffer)
+        {
+            gl.GenFramebuffers(1, &m_LastFrameFramebuffer);
+            gl.GenTextures(1, &m_LastFrameTexture);
+        }
+        gl.BindTexture(gl::TEXTURE_2D, m_LastFrameTexture);
+        gl.TexImage2D(gl::TEXTURE_2D, 0, static_cast<GLint>(gl::RGBA8), width, height, 0, gl::RGBA, gl::UNSIGNED_BYTE,
+                      nullptr);
+        gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, static_cast<GLint>(gl::LINEAR));
+        gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, static_cast<GLint>(gl::LINEAR));
+        gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, static_cast<GLint>(gl::CLAMP_TO_EDGE));
+        gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, static_cast<GLint>(gl::CLAMP_TO_EDGE));
+        gl.BindFramebuffer(gl::FRAMEBUFFER, m_LastFrameFramebuffer);
+        gl.FramebufferTexture2D(gl::FRAMEBUFFER, gl::COLOR_ATTACHMENT0, gl::TEXTURE_2D, m_LastFrameTexture, 0);
+        m_LastFrameWidth = width;
+        m_LastFrameHeight = height;
+    }
+    if (m_Presenter)
+    {
+        // The presenter's frame: copied when it is shown, whole, which costs
+        // a tiled GPU far less than a copy now. What is drawn over the
+        // meshes after this is in it too.
+        gl.BindFramebuffer(gl::FRAMEBUFFER, static_cast<GLuint>(drawn));
+        m_Presenter->KeepFrameWhenShown(m_LastFrameFramebuffer, width, height);
+    }
+    else
+    {
+        gl.BindFramebuffer(gl::READ_FRAMEBUFFER, static_cast<GLuint>(drawn));
+        gl.BindFramebuffer(gl::DRAW_FRAMEBUFFER, m_LastFrameFramebuffer);
+        gl.BlitFramebuffer(0, 0, m_Width, m_Height, 0, 0, width, height, gl::COLOR_BUFFER_BIT, gl::LINEAR);
+        gl.BindFramebuffer(gl::FRAMEBUFFER, static_cast<GLuint>(drawn));
+    }
+    m_LastFrameAt = m_Config.toClip;
+    m_LastFrameKept = true;
+    m_Device.CheckErrors("keeping the last frame");
 }
 
 bool GLMesh3DBackend::Resize(int32_t width, int32_t height)
@@ -1147,6 +1213,7 @@ void GLMesh3DBackend::BeginFrame(uint8_t* buffer, int32_t width, int32_t height,
     m_Config = config;
     m_Drawn = false;
     m_Started = false;
+    m_WantLastFrame = false;
     for (bool& cleared : m_ShadowCleared)
     {
         cleared = false;
@@ -1411,6 +1478,17 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
             gl.Uniform3f(u.hazeSun, haze.sunColor.x, haze.sunColor.y, haze.sunColor.z);
             gl.Uniform3f(u.hazeToward, haze.toward.x, haze.toward.y, haze.toward.z);
             gl.Uniform3f(u.eye, m_Config.eye.x, m_Config.eye.y, m_Config.eye.z);
+            if (program.readsLastFrame)
+            {
+                // Kept at the end of this frame for the next; this one reads the last.
+                m_WantLastFrame = true;
+                // All zero while there is none, which the shader's LastFrameAt reads as nowhere.
+                static const float kNone[16] = {};
+                gl.UniformMatrix4fv(u.lastFrameAt, 1, gl::kTrue, m_LastFrameKept ? &m_LastFrameAt.m[0][0] : kNone);
+                gl.ActiveTexture(gl::TEXTURE0 + static_cast<GLenum>(GLDevice::kLastFrameUnit));
+                gl.BindTexture(gl::TEXTURE_2D, m_LastFrameTexture);
+                gl.ActiveTexture(gl::TEXTURE0);
+            }
             // Written into a variant's text; set for a program made without one.
             gl.Uniform1i(u.cloudShade, variant.cloudShade ? 1 : 0);
             gl.Uniform1i(u.weathered, variant.weathered);
@@ -1601,6 +1679,15 @@ bool GLMesh3DBackend::ReadTarget(std::vector<uint8_t>& rgba, int32_t& width, int
 
 void GLMesh3DBackend::EndFrame()
 {
+    if (m_Ready && m_Drawn && m_WantLastFrame && m_Device.MakeCurrent())
+    {
+        KeepLastFrame();
+    }
+    else if (m_Ready && !m_WantLastFrame)
+    {
+        // Nothing read it: the next frame to has none to read.
+        m_LastFrameKept = false;
+    }
     if (m_Stage && m_Device.MakeCurrent())
     {
         Stage(nullptr);

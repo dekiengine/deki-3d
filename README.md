@@ -316,6 +316,14 @@ float4 Shade(Fragment f)
   `shaderParams` and `shaderColor`), `uAmbient` and `uAmbientGround` (the
   ambient from above and from below), the light arrays, `uTexture`.
   Matrices are row-major: `mul(M, v)`.
+- `LastFrameAt(float4 at)` gives the frame before this one where `at` was in
+  it: a place in the world (w 1) or a way to look from the eye (w 0). Its
+  alpha says how far to trust it: 1 on the screen, fading to 0 at its edge,
+  0 off it and while there is no frame. Water mirrors the scene with it
+  (deki-terrain's `water.shader`). The frame is kept, at half its size, only
+  while a shader that reads it is drawn; a board drawing in software has
+  none. Where the display shows the frame through the GPU it is the whole
+  frame, with what is drawn over the meshes (a HUD) in it.
 - More images: a material's `shaderTextures` (up to six, set by a
   `MeshSourceComponent` that makes them) are `uTexture1` to `uTexture6`, each
   with its own filter, mipmaps and wrapping, so a tiled photo repeats on its

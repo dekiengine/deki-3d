@@ -1568,6 +1568,41 @@ TEST(GLBackend, DISABLED_AModelUnderTheSun)
     }
 }
 
+TEST(GLBackend, AShaderSeesTheFrameBefore)
+{
+    REQUIRE_GPU(gpu);
+    // Red while there is no frame before; then green where the frame before
+    // was red, and blue where it was not.
+    const DekiRendering::ShaderAsset shader =
+        Shader("float4 Shade(Fragment f)\n"
+               "{\n"
+               "    const float4 last = LastFrameAt(float4(f.position, 1.0));\n"
+               "    if (last.a < 0.5) { return float4(1.0, 0.0, 0.0, 1.0); }\n"
+               "    return last.r > 0.5 ? float4(0.0, 1.0, 0.0, 1.0) : float4(0.0, 0.0, 1.0, 1.0);\n"
+               "}\n");
+    Cube cube = MakeCube();
+    // The cube where the world has it, so the view is the world's.
+    const View view = CornerView(0.0f);
+    Material3D material;
+    material.shader = &shader;
+    RasterConfig config;
+    config.toClip = view.mvp;
+    const size_t middle = static_cast<size_t>(kSize / 2) * kSize + kSize / 2;
+    const auto colourOf = [&](const Material3D& with)
+    {
+        const auto fb = Draw(*gpu.backend, cube.mesh, with, view, Deki::ColorFormat::ARGB8888, config);
+        int rgb[3];
+        ReadPixel(fb, Deki::ColorFormat::ARGB8888, middle, rgb);
+        return std::string(rgb[0] > 128 ? "r" : "") + (rgb[1] > 128 ? "g" : "") + (rgb[2] > 128 ? "b" : "");
+    };
+    EXPECT_EQ(colourOf(material), "r");
+    EXPECT_EQ(colourOf(material), "g");
+    EXPECT_EQ(colourOf(material), "b");
+    // A frame nothing reads it in keeps none for the next.
+    colourOf(Material3D{});
+    EXPECT_EQ(colourOf(material), "r");
+}
+
 TEST(GLBackend, EachShaderKeepsItsOwnProgramInEveryVariant)
 {
     REQUIRE_GPU(gpu);

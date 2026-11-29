@@ -80,6 +80,9 @@ uniform int uHazed;
 uniform int uCloudShade;
 uniform float3 uCloudPlace;
 uniform float2 uShadowClouded;   // 1 for a shadow map whose light is directional, which the clouds hold back
+// The frame before this one (uLastFrame): the world to its clip space, all
+// zero while there is none.
+uniform float4x4 uLastFrameAt;
 // The weather on the surfaces (Mesh3D.h's Weather3D): written into the
 // program, 0 for none, 1 wet, 2 with snow; how wet (x), how much snow lies
 // (y), what a wet surface's light is multiplied by (z) and how much of a
@@ -116,6 +119,11 @@ Texture2DArray uTextureArray;
 // directional lights' light gets through.
 Texture2D uCloudShadeMap;
 SamplerState uCloudShadeMapSampler;
+// The frame before this one as the camera drew it, at half its size, kept
+// only while a shader that reads it is drawn: for water that mirrors the
+// scene, or glass that bends it (LastFrameAt).
+Texture2D uLastFrame;
+SamplerState uLastFrameSampler;
 SamplerState uTextureArraySampler;
 
 // How much of shadow map `map`'s light (1 or 2) reaches `position`: 0 in its
@@ -149,6 +157,22 @@ float CloudShadeAt(float3 position)
         return 1.0;
     }
     return uCloudShadeMap.SampleLevel(uCloudShadeMapSampler, position.xz * uCloudPlace.x + uCloudPlace.yz, 0.0).a;
+}
+
+// The frame before this one where `at` was in it: a place in the world (w 1)
+// or a way to look from the eye (w 0). In a, how far it can be trusted: 1 on
+// the screen, fading to 0 at its edge, 0 off it and while there is no frame.
+float4 LastFrameAt(float4 at)
+{
+    const float4 clip = mul(uLastFrameAt, at);
+    if (clip.w <= 0.0)
+    {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+    const float2 screen = clip.xy / clip.w;
+    const float2 inside = saturate((1.0 - abs(screen)) * 8.0);
+    const float3 colour = uLastFrame.SampleLevel(uLastFrameSampler, screen * 0.5 + 0.5, 0.0).rgb;
+    return float4(colour, inside.x * inside.y);
 }
 
 // What the light on a lit surface is multiplied by in the weather: wet, it

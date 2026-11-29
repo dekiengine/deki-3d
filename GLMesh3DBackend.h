@@ -83,6 +83,8 @@ private:
     /// Binds the shadow maps to texture units 1 and 2 for the frame's meshes
     /// (a map the frame does not use as a 1x1 one, never sampled).
     void BindShadowMaps();
+    /// Copies the frame as it stands into the one kept for the next (uLastFrame).
+    void KeepLastFrame();
 
     GLDevice& m_Device;
 
@@ -98,6 +100,15 @@ private:
     uint64_t m_ShadowKey[RasterConfig::kMaxShadows] = {};
     int32_t m_TargetWidth = 0;
     int32_t m_TargetHeight = 0;
+    // The frame kept for the next one's shaders (uLastFrame), at half the
+    // size: only while a program that reads it is drawn.
+    unsigned int m_LastFrameFramebuffer = 0;
+    unsigned int m_LastFrameTexture = 0;
+    int32_t m_LastFrameWidth = 0;
+    int32_t m_LastFrameHeight = 0;
+    Deki::Mat4 m_LastFrameAt;      // the world to its clip space
+    bool m_LastFrameKept = false;  // there is one: the frame before was kept
+    bool m_WantLastFrame = false;  // a program drawn this frame reads it
 
     // The frame.
     uint8_t* m_Buffer = nullptr;
