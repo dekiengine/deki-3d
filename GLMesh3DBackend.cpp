@@ -276,13 +276,14 @@ public:
         bool cloudShade = false;  // the frame has the clouds' shade (RasterConfig::clouds)
         uint8_t weathered = 0;    // the surfaces' weather (RasterConfig::weather): 0 none, 1 wet, 2 with snow
         bool laidOver = false;    // the material is laid over what is drawn already (Material3D::opacity)
+        uint8_t own = 0;          // the shader's own switch (Material3D::shaderVariant)
 
         uint32_t Key() const
         {
             return (cutout ? 1u : 0u) | static_cast<uint32_t>(shading & 3u) << 1 | (hasNormals ? 1u : 0u) << 3 |
                    static_cast<uint32_t>(texMode & 7u) << 4 | static_cast<uint32_t>(shadowMaps & 3u) << 7 |
                    (cloudShade ? 1u : 0u) << 9 | static_cast<uint32_t>(weathered & 3u) << 10 |
-                   (laidOver ? 1u : 0u) << 12;
+                   (laidOver ? 1u : 0u) << 12 | static_cast<uint32_t>(own & 3u) << 13;
         }
     };
 
@@ -646,6 +647,7 @@ private:
                 FixUniform(*text, "uCloudShade", variant->cloudShade ? 1 : 0);
                 FixUniform(*text, "uWeathered", variant->weathered);
                 FixUniform(*text, "uLaidOver", variant->laidOver ? 1 : 0);
+                FixUniform(*text, "uVariant", variant->own);
                 // Not uTextures: with it written in, the Mali-G31's driver
                 // (r20p0) faults on the ground's program, reading address 0.
             }
@@ -1435,9 +1437,13 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
         variant.hasNormals = m_HasNormals;
         variant.texMode = static_cast<uint8_t>(TexModeOf(material));
         variant.laidOver = material.opacity < 1.0f;
-        variant.shadowMaps = static_cast<uint8_t>(std::min(std::max(m_Config.shadowCount, 0), 2));
+        // Only a shader of the material's own reads it.
+        variant.own = material.shader ? static_cast<uint8_t>(material.shaderVariant & 3u) : 0;
+        // A material no shadow falls on gets the program made for a frame without any.
+        variant.shadowMaps =
+            material.shadowed ? static_cast<uint8_t>(std::min(std::max(m_Config.shadowCount, 0), 2)) : 0;
         const CloudShade3D& clouds = m_Config.clouds;
-        variant.cloudShade = clouds.map && clouds.map->Valid() && clouds.perMetre > 0.0f;
+        variant.cloudShade = material.shadowed && clouds.map && clouds.map->Valid() && clouds.perMetre > 0.0f;
         const Weather3D& weather = m_Config.weather;
         variant.weathered = weather.snow > 0.0f ? 2 : (weather.wet > 0.0f ? 1 : 0);
         const GLDevice::Program& program = m_Device.ProgramFor(material.shader, variant);

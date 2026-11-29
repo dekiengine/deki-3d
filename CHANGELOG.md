@@ -11,6 +11,14 @@ alongside one that has them.
 ## Unreleased
 
 ### Added
+- **A shader's own switch**: `Material3D::shaderVariant` (0 to 3) reaches
+  a shader as `uVariant`, written into the program made for the material.
+  One shader can then draw several kinds of surface, each with only its own
+  code: a branch on an ordinary uniform carries both ways on a small GPU.
+- **A material no shadow falls on**: with `Material3D::shadowed` off, a GPU
+  reads neither the shadow maps nor the clouds' shade for its pixels: a
+  third of a simple shader's time on a Mali-G31. For what shows shadows
+  little, as water does under what it mirrors.
 - **See-through meshes draw last by themselves**: a mesh with a material
   laid over what is behind it (`opacity` below 1) is drawn after the solid
   meshes and the backdrops, the farthest first, wherever it is in the

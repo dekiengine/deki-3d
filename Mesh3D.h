@@ -215,6 +215,11 @@ struct Material3D
     const DekiRendering::ShaderAsset* shader = nullptr;
     Deki::Vector3 shaderParams;
     uint32_t shaderColor = 0xFFFFFFFFu;  // 0xAABBGGRR
+    // A switch of the shader's own, 0 to 3, which it reads as uVariant. It
+    // is written into the program made for the material, so the way a
+    // shader takes for one value costs nothing for another: on a small GPU
+    // a branch on a uniform carries the code of both ways.
+    uint8_t shaderVariant = 0;
     // More images for `shader`, which reads them as uTexture1 to uTexture6,
     // each with its own filter, mipmaps and wrapping (uTextures says which
     // are set, bit 0 for uTexture1). A texture of its own repeats on its own,
@@ -229,6 +234,11 @@ struct Material3D
     // Whether the scene's haze (Haze3D) lays over it with distance. Off for
     // what is the haze's own colour: a sky. The GPU only.
     bool hazed = true;
+    // Whether the shadow maps' shadows and the clouds' shade fall on it.
+    // Off, a GPU reads neither for its pixels, which on a small one is a
+    // third of a simple shader's time: for what shows them little, as water
+    // does under what it mirrors. The GPU only.
+    bool shadowed = true;
 };
 
 /// Air between the eye and what it sees: far things fade into the haze's

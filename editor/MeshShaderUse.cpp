@@ -59,6 +59,7 @@ uniform int uAlphaTest;          // discard the texels the texture calls holes
 uniform float4 uTint;
 uniform float uOpacity;          // 1 solid; below 1, how much shows of a material laid over what is drawn already
 uniform int uLaidOver;           // the material is laid over (uOpacity below 1), written into the program: Shade's alpha counts
+uniform int uVariant;            // the material's own switch (Material3D::shaderVariant, 0 to 3), written into the program
 // An impostor's card (Mesh3D.h's PictureBlend): three vectors for each of the
 // three pictures round the line of sight. [0] xy its corner of the image, zw
 // how far a texel moves for a whole depth; [1] the card's across and up in

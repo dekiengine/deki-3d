@@ -43,6 +43,7 @@ struct GlobalParams_std140
     vec4 uTint;
     float uOpacity;
     int uLaidOver;
+    int uVariant;
     _Array_std140_vector_float_4_9 uPicture;
     int uTextures;
     vec4 uHaze;
@@ -375,6 +376,7 @@ struct GlobalParams_std140
     vec4 uTint;
     float uOpacity;
     int uLaidOver;
+    int uVariant;
     _Array_std140_vector_float_4_9 uPicture;
     int uTextures;
     vec4 uHaze;
@@ -1338,6 +1340,7 @@ struct GlobalParams_std140
     vec4 uTint;
     float uOpacity;
     int uLaidOver;
+    int uVariant;
     _Array_std140_vector_float_4_9 uPicture;
     int uTextures;
     vec4 uHaze;
@@ -1668,6 +1671,7 @@ struct GlobalParams_std140
     vec4 uTint;
     float uOpacity;
     int uLaidOver;
+    int uVariant;
     _Array_std140_vector_float_4_9 uPicture;
     int uTextures;
     vec4 uHaze;
@@ -2633,6 +2637,7 @@ struct GlobalParams_std140
     vec4 uTint;
     float uOpacity;
     int uLaidOver;
+    int uVariant;
     _Array_std140_vector_float_4_9 uPicture;
     int uTextures;
     vec4 uHaze;
@@ -3616,6 +3621,7 @@ struct GlobalParams_std140
     vec4 uTint;
     float uOpacity;
     int uLaidOver;
+    int uVariant;
     _Array_std140_vector_float_4_9 uPicture;
     int uTextures;
     vec4 uHaze;
