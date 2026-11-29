@@ -277,13 +277,14 @@ public:
         uint8_t weathered = 0;    // the surfaces' weather (RasterConfig::weather): 0 none, 1 wet, 2 with snow
         bool laidOver = false;    // the material is laid over what is drawn already (Material3D::opacity)
         uint8_t own = 0;          // the shader's own switch (Material3D::shaderVariant)
+        bool affine = false;      // texturing without perspective correction (RasterConfig::perspectiveCorrect)
 
         uint32_t Key() const
         {
             return (cutout ? 1u : 0u) | static_cast<uint32_t>(shading & 3u) << 1 | (hasNormals ? 1u : 0u) << 3 |
                    static_cast<uint32_t>(texMode & 7u) << 4 | static_cast<uint32_t>(shadowMaps & 3u) << 7 |
                    (cloudShade ? 1u : 0u) << 9 | static_cast<uint32_t>(weathered & 3u) << 10 |
-                   (laidOver ? 1u : 0u) << 12 | static_cast<uint32_t>(own & 3u) << 13;
+                   (laidOver ? 1u : 0u) << 12 | static_cast<uint32_t>(own & 3u) << 13 | (affine ? 1u : 0u) << 15;
         }
     };
 
@@ -648,6 +649,7 @@ private:
                 FixUniform(*text, "uWeathered", variant->weathered);
                 FixUniform(*text, "uLaidOver", variant->laidOver ? 1 : 0);
                 FixUniform(*text, "uVariant", variant->own);
+                FixUniform(*text, "uAffine", variant->affine ? 1 : 0);
                 // Not uTextures: with it written in, the Mali-G31's driver
                 // (r20p0) faults on the ground's program, reading address 0.
             }
@@ -1446,6 +1448,7 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
         variant.cloudShade = material.shadowed && clouds.map && clouds.map->Valid() && clouds.perMetre > 0.0f;
         const Weather3D& weather = m_Config.weather;
         variant.weathered = weather.snow > 0.0f ? 2 : (weather.wet > 0.0f ? 1 : 0);
+        variant.affine = !m_Config.perspectiveCorrect;
         const GLDevice::Program& program = m_Device.ProgramFor(material.shader, variant);
         const GLDevice::Uniforms& u = program.u;
         if (m_Program != &program)

@@ -133,6 +133,11 @@ alongside one that has them.
   impostor's picture comes in this way.
 
 ### Changed
+- **A material no shadow falls on costs less to draw**: a pixel of it reads
+  its light as one value, not as the four that shadows and the clouds' shade
+  need apart. About a tenth of a heavy shader's cost on a Mali-G31.
+- **Textured meshes cost a little less to draw**: only a program made for
+  affine texturing carries what that needs to each pixel.
 - **Shadow maps are kept while nothing in them changes.** Each map is
   drawn again only when the light's view or a caster changes (its place,
   mesh, detail or materials; `Mesh3DBackend::KeepsShadowMap`), and the sun's

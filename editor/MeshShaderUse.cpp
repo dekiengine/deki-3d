@@ -281,12 +281,15 @@ void LightPieces(float3 position, float3 normal, out float3 open, out float3 sun
             }
         }
         const float3 light = uLightColor[i].rgb * (max(dot(normal, toward), 0.0) * share);
+        // Only with that many shadow maps (uShadowMaps is written into the
+        // program): a material no shadow falls on then has all its light
+        // in `open`, and a pixel of it reads one light, not four.
         const float map = uLightCone[i].z;
-        if (map > 1.5)
+        if (uShadowMaps > 1 && map > 1.5)
         {
             shaded1 += light;
         }
-        else if (map > 0.5)
+        else if (uShadowMaps > 0 && map > 0.5)
         {
             shaded0 += light;
         }
@@ -520,7 +523,13 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
 {
     float4 colour = i.color * uTint;
     float coverage = 1.0;
-    float2 uv = i.uvw / i.w;
+    // Divided only in a program made for affine texturing (uAffine is
+    // written into it): any other reads the uv alone.
+    float2 uv = i.uvw;
+    if (uAffine != 0)
+    {
+        uv /= i.w;
+    }
     // An impostor's card: the three pictures round the line of sight, each
     // counting for its share and only where it has the object, so one
     // picture's gaps are filled from the others and the card's edge is the
@@ -616,8 +625,23 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
     }
     else if (uShading == 1)
     {
-        shadow = ShadowsAtUnder(clouds, i.shaded0, i.shaded1, i.position);
-        light = min(i.light + i.sun * clouds + i.shaded0 * shadow.x + i.shaded1 * shadow.y, 2.0);
+        // Each part only in a program that has it (LightPieces): what a
+        // pixel reads from its corners is a good part of a light one's cost
+        // on a small GPU.
+        if (uCloudShade != 0)
+        {
+            light += i.sun * clouds;
+        }
+        if (uShadowMaps > 0)
+        {
+            shadow = ShadowsAtUnder(clouds, i.shaded0, i.shaded1, i.position);
+            light += i.shaded0 * shadow.x;
+        }
+        if (uShadowMaps > 1)
+        {
+            light += i.shaded1 * shadow.y;
+        }
+        light = min(light, 2.0);
     }
     // The weather on a lit surface: snow from the corners, the light already
     // darker where wet and the sheen in the haze; for a picture or a flat
