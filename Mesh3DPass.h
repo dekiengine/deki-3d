@@ -165,6 +165,9 @@ private:
         std::vector<Material3D> materials;
         Deki::Mat4 mvp, normalMatrix, model;
         float distance = 0.0f;  // of its middle from the eye, for the ones laid over
+        // A laid-over mesh's parts that are laid over, when it has solid
+        // ones too, which are drawn in their turn: empty for the whole mesh.
+        std::vector<Submesh3D> parts;
     };
     std::vector<Backdrop> m_Backdrops;
     size_t m_BackdropCount = 0;
@@ -178,6 +181,7 @@ private:
     // them is there already wherever they are in the hierarchy.
     std::vector<Backdrop> m_LaidOver;
     size_t m_LaidOverCount = 0;
+    std::vector<Submesh3D> m_SolidParts;  // of a mesh being split, while it is drawn
 };
 
 }  // namespace Deki3D

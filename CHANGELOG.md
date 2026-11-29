@@ -15,6 +15,8 @@ alongside one that has them.
   laid over what is behind it (`opacity` below 1) is drawn after the solid
   meshes and the backdrops, the farthest first, wherever it is in the
   hierarchy. Before, what was behind it had to come earlier in the scene.
+  Its solid parts are drawn in their turn, so a GPU still skips what they
+  hide.
 - **A laid-over material that still hides**: `Material3D::hides` has a
   material with `opacity` below 1 write depth where it is drawn, so what is
   drawn after it stays behind it: water, over which the sky and the rain

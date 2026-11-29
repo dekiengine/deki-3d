@@ -746,9 +746,15 @@ void Mesh3DPass::DrawLaidOver()
     for (size_t i = 0; i < m_LaidOverCount; ++i)
     {
         const Backdrop& laid = m_LaidOver[i];
-        m_Backend->DrawMesh(*laid.geometry, laid.materials.data(), static_cast<uint16_t>(laid.materials.size()),
-                            laid.mvp, laid.normalMatrix, laid.model);
-        DebugStep("3D laid over", nullptr, *laid.geometry, laid.materials.size(), nullptr, 0.0f);
+        Mesh3D geometry = *laid.geometry;
+        if (!laid.parts.empty())
+        {
+            geometry.submeshes = laid.parts.data();
+            geometry.submeshCount = static_cast<uint16_t>(laid.parts.size());
+        }
+        m_Backend->DrawMesh(geometry, laid.materials.data(), static_cast<uint16_t>(laid.materials.size()), laid.mvp,
+                            laid.normalMatrix, laid.model);
+        DebugStep("3D laid over", nullptr, geometry, laid.materials.size(), nullptr, 0.0f);
     }
     m_LaidOverCount = 0;
 }
@@ -927,7 +933,8 @@ void Mesh3DPass::Execute(Deki::Object* obj, DekiRendering::RenderContext& ctx)
     // and an overlay for the backdrops too, which it is laid over. So does a
     // mesh with a material laid over what is behind it, as water is: what
     // shows through it must be drawn first, and where it is in the hierarchy
-    // should not decide that.
+    // should not decide that. Its solid parts do not wait: drawn in their
+    // turn, a GPU skips what they hide, which it cannot once that is drawn.
     const bool overlay = drawsMesh && mesh->IsOverlay();
     const bool backdropped = drawsMesh && mesh->IsBackdrop();
     bool laidOver = false;
@@ -945,6 +952,31 @@ void Mesh3DPass::Execute(Deki::Object* obj, DekiRendering::RenderContext& ctx)
         }
         Backdrop& backdrop = list[count++];
         backdrop.geometry = geometry;
+        backdrop.parts.clear();
+        if (laidOver)
+        {
+            m_SolidParts.clear();
+            for (uint16_t i = 0; i < geometry->submeshCount; ++i)
+            {
+                const Submesh3D& part = geometry->submeshes[i];
+                const bool over =
+                    part.materialIndex < m_Materials.size() && m_Materials[part.materialIndex].opacity < 1.0f;
+                (over ? backdrop.parts : m_SolidParts).push_back(part);
+            }
+            if (m_SolidParts.empty())
+            {
+                backdrop.parts.clear();  // all of it waits, as it is
+            }
+            else
+            {
+                Mesh3D solid = *geometry;
+                solid.submeshes = m_SolidParts.data();
+                solid.submeshCount = static_cast<uint16_t>(m_SolidParts.size());
+                m_Backend->DrawMesh(solid, m_Materials.data(), static_cast<uint16_t>(m_Materials.size()),
+                                    Mul(m_ViewProjection, model), normalMatrix, model);
+                DebugStep("3D mesh", obj, solid, m_Materials.size(), shader, pixelsAcross);
+            }
+        }
         backdrop.materials.assign(m_Materials.begin(), m_Materials.end());
         backdrop.mvp = Mul(m_ViewProjection, model);
         backdrop.normalMatrix = normalMatrix;
