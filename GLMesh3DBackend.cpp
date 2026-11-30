@@ -1318,6 +1318,8 @@ void GLMesh3DBackend::DrawShadowCaster(int slot, const Mesh3D& mesh, const Mater
         }
         gl.Uniform1i(u.textures, 0);  // a shadow is the shape alone
         const GLsizei count = static_cast<GLsizei>(sub.indexCount - sub.indexCount % 3);
+        ++m_Stats.shadowDraws;
+        m_Stats.shadowTriangles += static_cast<uint32_t>(count / 3);
         gl.DrawElements(gl::TRIANGLES, count, mesh.indexBytes == 4 ? gl::UNSIGNED_INT : gl::UNSIGNED_SHORT,
                         reinterpret_cast<const void*>(static_cast<uintptr_t>(sub.firstIndex) * mesh.indexBytes));
     }
@@ -1893,6 +1895,7 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
             }
             m_Program = &program;
             m_MeshUniformsOn = nullptr;
+            ++m_Stats.programs;
         }
         if (m_MeshUniformsOn != &program)
         {
@@ -1981,6 +1984,8 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
         const GLsizei count = static_cast<GLsizei>(sub.indexCount - sub.indexCount % 3);
         gl.DrawElements(gl::TRIANGLES, count, mesh.indexBytes == 4 ? gl::UNSIGNED_INT : gl::UNSIGNED_SHORT,
                         reinterpret_cast<const void*>(static_cast<uintptr_t>(sub.firstIndex) * mesh.indexBytes));
+        ++(m_Mirror ? m_Stats.mirrorDraws : m_Stats.draws);
+        (m_Mirror ? m_Stats.mirrorTriangles : m_Stats.triangles) += static_cast<uint32_t>(count / 3);
     }
     // The frame's own meshes: the mirror image is not the frame.
     m_Drawn = m_Drawn || !m_Mirror;

@@ -64,6 +64,12 @@ public:
     void DrawShadowCaster(int slot, const Mesh3D& mesh, const Material3D* materials, uint16_t materialCount,
                           const Deki::Mat4& model) override;
     bool DrawsMirror() const override { return true; }
+    MeshFrameStats TakeStats() override
+    {
+        const MeshFrameStats stats = m_Stats;
+        m_Stats = MeshFrameStats{};
+        return stats;
+    }
     void BeginMirror(const Deki::Vector3& eye) override;
     void EndMirror() override;
 
@@ -128,6 +134,7 @@ private:
     bool m_Mirror = false;     // between BeginMirror and EndMirror: DrawMesh draws into it
     Deki::Vector3 m_FrameEye;  // the config's eye, while the mirrored camera's stands in for it
     bool m_Prepared = false;   // Prepare() has run for this batch
+    MeshFrameStats m_Stats;    // what was drawn since TakeStats
 
     // The frame.
     uint8_t* m_Buffer = nullptr;

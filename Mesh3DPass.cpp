@@ -258,6 +258,17 @@ Mesh3DBackend* Mesh3DPass::Gpu()
 void Mesh3DPass::BeginFrame(DekiRendering::RenderContext& ctx)
 {
     DEKI_PROFILE_SCOPE_C("rendering", "3D begin frame");
+    // The frame before this one, as the backend counted it.
+    if (m_Started && m_Backend)
+    {
+        MeshFrameStats stats = m_Backend->TakeStats();
+        stats.width = m_Width;
+        stats.height = m_Height;
+        if (stats.draws + stats.mirrorDraws + stats.shadowDraws > 0)
+        {
+            NoteMeshStats(stats);
+        }
+    }
     m_Active = false;
     m_Started = false;
     m_Pending = false;

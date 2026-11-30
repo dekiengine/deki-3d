@@ -184,6 +184,30 @@ struct RasterStats
     void Reset() { *this = RasterStats{}; }
 };
 
+/// What a GPU backend drew for one frame of one picture: how much work the
+/// meshes are for a GPU, by where it went. A triangle count is what tells a
+/// small GPU's vertex work, which no frame time on a desktop shows. The
+/// editor's mesh_stats tool reads the last of them (LastMeshStats).
+struct MeshFrameStats
+{
+    int32_t width = 0;  // the picture's size, which tells the Play view's from the Scene view's
+    int32_t height = 0;
+    uint32_t draws = 0;  // into the frame: a material of a mesh each
+    uint32_t triangles = 0;
+    uint32_t mirrorDraws = 0;  // into the mirror image (BeginMirror)
+    uint32_t mirrorTriangles = 0;
+    uint32_t shadowDraws = 0;  // into the shadow maps; 0 in a frame that kept them
+    uint32_t shadowTriangles = 0;
+    uint32_t programs = 0;  // programs the frame's meshes drew with, counted at each change of one
+};
+
+/// Keeps `stats` as the last frame of a picture its size (Mesh3DPass, at
+/// each frame's end).
+DEKI_3D_API void NoteMeshStats(const MeshFrameStats& stats);
+/// The last frame's stats of each picture size drawn lately, up to `room`
+/// of them, the newest first. How many there are.
+DEKI_3D_API int LastMeshStats(MeshFrameStats* out, int room);
+
 class Mesh3DBackend
 {
 public:
@@ -237,6 +261,11 @@ public:
         (void)materialCount;
         (void)model;
     }
+
+    /// What it drew since the last time this was asked, for the stats of a
+    /// frame (MeshFrameStats, without the picture's size); nothing from a
+    /// backend that does not count.
+    virtual MeshFrameStats TakeStats() { return MeshFrameStats{}; }
 
     /// Whether this backend draws a mirror image (BeginMirror): the GPU's
     /// does, the software rasteriser does not.

@@ -95,6 +95,50 @@ Deki::Vector3 LightAt(const Deki::Vector3& ambient, const Light3D* lights, int c
     return sum;
 }
 
+namespace
+{
+constexpr int kStatPictures = 4;
+MeshFrameStats s_Stats[kStatPictures];
+uint32_t s_StatsAge[kStatPictures] = {};
+uint32_t s_StatsClock = 0;
+}  // namespace
+
+void NoteMeshStats(const MeshFrameStats& stats)
+{
+    // The picture's own place, or the oldest's.
+    int at = 0;
+    for (int i = 0; i < kStatPictures; ++i)
+    {
+        if (s_Stats[i].width == stats.width && s_Stats[i].height == stats.height)
+        {
+            at = i;
+            break;
+        }
+        if (s_StatsAge[i] < s_StatsAge[at])
+        {
+            at = i;
+        }
+    }
+    s_Stats[at] = stats;
+    s_StatsAge[at] = ++s_StatsClock;
+}
+
+int LastMeshStats(MeshFrameStats* out, int room)
+{
+    int count = 0;
+    for (uint32_t age = s_StatsClock; age > 0 && count < room && s_StatsClock - age < 4096; --age)
+    {
+        for (int i = 0; i < kStatPictures; ++i)
+        {
+            if (s_StatsAge[i] == age)
+            {
+                out[count++] = s_Stats[i];
+            }
+        }
+    }
+    return count;
+}
+
 uint32_t NextRevision()
 {
     uint32_t revision = s_Revision.fetch_add(1) + 1;

@@ -11,6 +11,11 @@ alongside one that has them.
 ## Unreleased
 
 ### Added
+- **`mesh_stats`, a tool**: what the scene's meshes took to draw in the last
+  frame of each picture the editor draws: draw calls and triangles into
+  the frame, the mirror image and the shadow maps, and how often the
+  program changed. What a small GPU's vertex work goes by, read in the
+  editor without a build for the device.
 - **A colour grade for the frame**: a backdrop gives one
   (`MeshSourceComponent::ProvideGrade`, `Grade3D`: how strong the colours,
   how far apart lights and darks), and every mesh, the sky and the haze are
