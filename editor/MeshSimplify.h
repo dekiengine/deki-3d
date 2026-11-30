@@ -2,6 +2,8 @@
 
 #ifdef DEKI_EDITOR
 
+#include "../Deki3DAPI.h"
+
 #include <cstdint>
 #include <vector>
 
@@ -31,8 +33,8 @@ struct SimplifyTriangle
 /// `positions` is x, y, z per vertex. Triangles that are left keep their
 /// order within each submesh. Vertices no triangle uses any more are left in
 /// place: the caller drops them.
-void SimplifyMesh(const std::vector<float>& positions, std::vector<SimplifyTriangle>& triangles,
-                  uint32_t targetTriangles);
+DEKI_3D_API void SimplifyMesh(const std::vector<float>& positions, std::vector<SimplifyTriangle>& triangles,
+                              uint32_t targetTriangles);
 
 }  // namespace Deki3D
 
