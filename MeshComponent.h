@@ -67,6 +67,25 @@ public:
     /// component that makes the mesh (deki-terrain's Water); not saved.
     bool mirrorsScene = false;
 
+    /// Casts its shadow from its still shape: its shader is not run into
+    /// the shadow map. For a mesh whose shader only moves it a little with
+    /// the time (swaying trees): its moving shadow would have the shadow map
+    /// drawn again every frame, everything in it, where a still one is drawn
+    /// once and kept. Set by the component that makes the mesh; not saved.
+    bool stillShadow = false;
+
+    /// Drawn in the scene's mirror image (a mirror's, such as water's). Off
+    /// for what would not show there, so the mirror does not pay for it:
+    /// grass, whose blades lie flat in it. Set by the component that makes
+    /// the mesh; not saved.
+    bool inMirror = true;
+
+    /// The mesh reads the scene's reflection probe (uProbe, ProbeAt): views
+    /// all round from just above its middle, drawn small and only now and
+    /// then, so a shader can reflect the scene for one read a pixel. Set by
+    /// the component that makes the mesh (deki-terrain's Water); not saved.
+    bool wantsProbe = false;
+
     /// The mesh is the scene's water, level at its object's height: every
     /// mesh shader is told the height (uWaterLevel), so the ground can be
     /// wet where the water laps it. Set by the component that makes the
@@ -117,6 +136,9 @@ public:
     /// Whether a MeshSourceComponent on the same object makes an overlay
     /// (MeshSourceComponent::IsOverlay).
     bool IsOverlay() const;
+    /// Whether a MeshSourceComponent on the same object makes ground
+    /// (MeshSourceComponent::IsGround).
+    bool IsGround() const;
     /// The haze a MeshSourceComponent on the same object gives the scene
     /// (MeshSourceComponent::ProvideHaze); false for none.
     bool ProvideHaze(Deki3D::Haze3D& out) const;

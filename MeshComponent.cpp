@@ -4,8 +4,10 @@
 
 #include "Mesh3DBackend.h"  // NextRevision
 #include "MeshSourceComponent.h"
+#include "MeshStandInComponent.h"
 
 #include <deki/Object.h>
+#include <deki/Scene.h>
 
 #include <vector>
 
@@ -104,6 +106,7 @@ void BuildPyramid(PrimitiveStorage& s)
 }  // namespace
 
 MeshSourceComponent::~MeshSourceComponent() = default;
+MeshStandInComponent::~MeshStandInComponent() = default;
 
 MeshComponent::MeshComponent() = default;
 
@@ -223,11 +226,63 @@ bool MeshComponent::IsOverlay() const
     return source && source->IsOverlay();
 }
 
+bool MeshComponent::IsGround() const
+{
+    const Deki::Object* owner = GetOwner();
+    const MeshSourceComponent* source = owner ? owner->GetComponent<MeshSourceComponent>() : nullptr;
+    return source && source->IsGround();
+}
+
 bool MeshComponent::ProvideHaze(Deki3D::Haze3D& out) const
 {
     const Deki::Object* owner = GetOwner();
     const MeshSourceComponent* source = owner ? owner->GetComponent<MeshSourceComponent>() : nullptr;
     return source && source->ProvideHaze(out);
+}
+
+namespace
+{
+
+bool WindIn(const Deki::Object* object, Deki3D::Wind3D& out)
+{
+    if (!object || !object->IsActive())
+    {
+        return false;
+    }
+    if (const Deki3D::MeshSourceComponent* source = object->GetComponent<Deki3D::MeshSourceComponent>())
+    {
+        if (source->IsBackdrop() && source->ProvideWind(out))
+        {
+            return true;
+        }
+    }
+    for (const Deki::Object* child : object->GetChildren())
+    {
+        if (WindIn(child, out))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+bool SceneWind(const Deki::Object* anyObject, Wind3D& out)
+{
+    const Deki::Scene* scene = anyObject ? anyObject->GetOwnerScene() : nullptr;
+    if (!scene)
+    {
+        return false;
+    }
+    for (const Deki::Object* root : scene->GetObjects())
+    {
+        if (WindIn(root, out))
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool MeshComponent::ProvideWeather(Deki3D::Weather3D& out) const

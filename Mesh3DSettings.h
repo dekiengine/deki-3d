@@ -18,6 +18,15 @@ enum class Mesh3DRenderer : uint8_t
     GPU = 2,       // the GPU; software, with a warning, where there is none
 };
 
+/// How many samples a pixel the GPU draws the frame with, to smooth the
+/// stairs along edges.
+enum class Mesh3DAntialiasing : uint8_t
+{
+    Off = 1,
+    TwoSamples = 2,
+    FourSamples = 4,
+};
+
 /// Where the software rasteriser's tile size comes from.
 enum class Mesh3DTiles : uint8_t
 {
@@ -65,6 +74,13 @@ public:
                  "(a full-screen effect pass); with it on, that buffer holds only the 2D drawn after the meshes.")
     DEKI_EXPORT
     bool composeOnGpu = true;
+
+    DEKI_TOOLTIP("GPU only, with Compose On GPU: draw the frame with several samples a pixel, which smooths the "
+                 "stairs along edges and the shimmer of thin things far off, such as trees and grass. On a GPU "
+                 "that resolves them as it writes each tile out (most handhelds and phones) it costs little; "
+                 "elsewhere, and in the editor, it is ignored.")
+    DEKI_EXPORT
+    Mesh3DAntialiasing antialiasing = Mesh3DAntialiasing::Off;
 
     DEKI_TOOLTIP("Software only: where the tile size comes from. Platform uses each platform's own (its "
                  "DEKI_3D_TILE_SIZE define, or 32): 32 on a microcontroller, whose depth buffer must fit its internal "

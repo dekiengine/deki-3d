@@ -3,11 +3,9 @@
 
 #include "Deki3DPackage.h"  // which features this build has
 #include "Mesh3DSettings.h"
-#ifdef DEKI_FEATURE_3D_IMPOSTORS
-#include "ImpostorComponent.h"
-#endif
 #include "Math3D.h"
 #include "MeshComponent.h"
+#include "MeshStandInComponent.h"
 
 #include "deki-rendering/CameraComponent.h"
 #include "deki-rendering/DekiRenderer.h"  // DekiRendering::RenderContext
@@ -21,11 +19,13 @@
 #include <deki/LogSystem.h>
 #include <deki/Object.h>
 #include <deki/Scene.h>
+#include <deki/Time.h>
 #include <deki/profiling/Profiler.h>
 #include "deki-rendering/FrameDebug.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -98,9 +98,13 @@ private:
 
 constexpr float kPi = 3.14159265358979323846f;
 
-// An impostor's picture starts to come in over its mesh while the mesh is
-// this much larger than the size it gives way at.
-constexpr float kPictureComesIn = 1.3f;
+// How far from the camera, in metres, the sun's shadows reach in a world
+// wider than this: past it nothing casts them, and nearer they stay sharp.
+constexpr float kShadowReach = 150.0f;
+
+// A stand-in starts to come in over its mesh while the mesh is this much
+// larger than the size it gives way at.
+constexpr float kStandInComesIn = 1.3f;
 
 /// Multiplies two 0xAABBGGRR colours channel by channel. White leaves the
 /// other unchanged.
@@ -273,6 +277,7 @@ void Mesh3DPass::BeginFrame(DekiRendering::RenderContext& ctx)
     m_Started = false;
     m_Pending = false;
     m_BackdropCount = 0;
+    m_GroundCount = 0;
     m_OverlayCount = 0;
     m_LaidOverCount = 0;
 
@@ -392,6 +397,16 @@ void Mesh3DPass::Start(const Deki::Object* sceneObject)
             m_Config.grade = Grade3D{};
         }
     }
+    // The scene's wind, a sky's; else a steady one, whose air has moved as
+    // far as the time says.
+    if (!SceneWind(sceneObject, m_Config.wind))
+    {
+        const double moved = static_cast<double>(Deki::Time::GetTimeUs()) * 1e-6 * Wind3D::kGustSpeed;
+        const auto repeat = [](double v)
+        { return static_cast<float>(v - std::floor(v / Wind3D::kRepeat) * Wind3D::kRepeat); };
+        m_Config.wind.movedX = repeat(moved * m_Config.wind.towardX);
+        m_Config.wind.movedZ = repeat(moved * m_Config.wind.towardZ);
+    }
     if (const MeshComponent* water =
             FindInScene<MeshComponent>(sceneObject, [](const MeshComponent& mesh) { return mesh.levelWater; }))
     {
@@ -401,6 +416,7 @@ void Mesh3DPass::Start(const Deki::Object* sceneObject)
     // Only when each frame starts from a clear: a frame kept from the last
     // one must be whole in the buffer, not partly on the GPU.
     m_Config.composeOnGpu = cam3d.composeOnGpu && m_Camera->clearEveryFrame;
+    m_Config.samples = static_cast<int>(cam3d.antialiasing);
 #ifdef DEKI_EDITOR
     // Must stay one thread inside the editor, whatever the scene asks for.
     // The editor unloads package DLLs for hot reload, and joining a thread
@@ -437,11 +453,18 @@ void Mesh3DPass::Start(const Deki::Object* sceneObject)
         }
     }
 
+    // A frame the Frame Debugger takes apart is timed draw by draw.
+    if (DekiRendering::FrameDebug::Capturing() && m_Backend == m_Gpu)
+    {
+        RequestDrawTimes();
+    }
+    m_TimedSeen = 0;
     m_Backend->BeginFrame(m_Buffer, m_Width, m_Height, m_Format, m_Config);
     m_Active = true;
     m_Pending = false;
     DrawShadows();
     DrawMirror(sceneObject);
+    DrawProbe(sceneObject);
 }
 
 void Mesh3DPass::DrawMirror(const Deki::Object* sceneObject)
@@ -553,6 +576,7 @@ void Mesh3DPass::DrawMirror(const Deki::Object* sceneObject)
         seen.toClip = Mul(viewProjection, model);
         seen.eye = InObjectSpace(obj, eye);
         seen.pixelsAtOne = pixelsAtOne;
+        seen.mirror = true;
         geometry = mesh.ResolveSeen(seen, PixelsAcross(*geometry, model, scale) * 0.5f);
         if (!geometry)
         {
@@ -567,6 +591,7 @@ void Mesh3DPass::DrawMirror(const Deki::Object* sceneObject)
                 return;
             }
         }
+        NameDraws(obj);
         m_Backend->DrawMesh(*geometry, m_Materials.data(), static_cast<uint16_t>(m_Materials.size()), seen.toClip,
                             normalMatrix, model);
     };
@@ -580,7 +605,8 @@ void Mesh3DPass::DrawMirror(const Deki::Object* sceneObject)
                         [&](const Deki::Object* obj)
                         {
                             const MeshComponent* mesh = obj->GetComponent<MeshComponent>();
-                            if (mesh && !mesh->mirrorsScene && !mesh->IsOverlay() && mesh->IsBackdrop() == backdrops)
+                            if (mesh && mesh->inMirror && !mesh->mirrorsScene && !mesh->IsOverlay() &&
+                                mesh->IsBackdrop() == backdrops)
                             {
                                 draw(obj, *mesh);
                             }
@@ -588,6 +614,148 @@ void Mesh3DPass::DrawMirror(const Deki::Object* sceneObject)
         }
     }
     m_Backend->EndMirror();
+    // The mirror image's draws, timed, as a step of their own.
+    if (DekiRendering::FrameDebug::Capturing())
+    {
+        std::vector<DekiRendering::FrameDebug::Detail> details;
+        const float ms = TimedDraws(details);
+        if (ms >= 0.0f && m_Buffer)
+        {
+            DekiRendering::FrameDebug::AddStep("Frame", m_Buffer, m_Width, m_Height, m_Format, "3D mirror image",
+                                               nullptr, std::move(details), true);
+            TimeStep(ms, true);
+        }
+    }
+}
+
+void Mesh3DPass::DrawProbe(const Deki::Object* sceneObject)
+{
+    DEKI_PROFILE_SCOPE_C("rendering", "3D probe");
+    if (!m_Backend->DrawsProbe())
+    {
+        return;
+    }
+    const MeshComponent* wants =
+        FindInScene<MeshComponent>(sceneObject, [](const MeshComponent& mesh) { return mesh.wantsProbe; });
+    const Deki::Object* surface = wants ? wants->GetOwner() : nullptr;
+    const Deki::Scene* scene = sceneObject->GetOwnerScene();
+    const Mesh3D* sheet = wants ? wants->Resolve() : nullptr;
+    if (!surface || !surface->IsActive() || !scene || !sheet)
+    {
+        m_ProbeWhole = false;
+        m_ProbeFacesLeft = 0;
+        return;
+    }
+    // From just above the middle of the surface.
+    constexpr float kAbove = 2.0f;
+    float w = 1.0f;
+    const Deki::Vector3 middle = TransformPoint(ModelOf(surface), (sheet->boundsMin + sheet->boundsMax) * 0.5f, w);
+    const Deki::Vector3 at(middle.x, surface->GetWorldY() + kAbove, middle.z);
+    // Drawn again when it moved, when the sun turned (the time of day), and
+    // now and then for the clouds: a face a frame, so each frame pays for
+    // one small view of the scene at most.
+    Deki::Vector3 sun(0.0f, -1.0f, 0.0f);
+    for (int l = 0; l < m_Config.lightCount; ++l)
+    {
+        if (m_Config.lights[l].kind == Light3D::Kind::Directional)
+        {
+            sun = m_Config.lights[l].direction.Normalized();
+            break;
+        }
+    }
+    constexpr float kMoved = 1.0f;          // metres
+    constexpr float kTurned = 0.9997f;      // cos(1.4 degrees)
+    constexpr uint32_t kRefreshMs = 60000;  // the clouds' drift
+    const uint32_t now = Deki::Time::GetTime();
+    if (m_ProbeFacesLeft == 0 && (!m_ProbeWhole || (at - m_ProbeAt).Length() > kMoved ||
+                                  sun.Dot(m_ProbeSun) < kTurned || now - m_ProbeBegun > kRefreshMs))
+    {
+        m_ProbeFacesLeft = Mesh3DBackend::kProbeFaces;
+        m_ProbeBegun = now;
+        m_ProbeSun = sun;
+        if ((at - m_ProbeAt).Length() > kMoved)
+        {
+            m_ProbeWhole = false;  // a probe from elsewhere is no use meanwhile
+        }
+        m_ProbeAt = at;
+    }
+    m_Backend->SetProbePlace(m_ProbeAt, m_ProbeWhole);
+    if (m_ProbeFacesLeft == 0)
+    {
+        return;
+    }
+    const int face = Mesh3DBackend::kProbeFaces - m_ProbeFacesLeft;
+    --m_ProbeFacesLeft;
+
+    static const Deki::Vector3 kAhead[] = {
+        { 1.0f, 0.0f, 0.0f }, { -1.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, -1.0f }, { 0.0f, 1.0f, 0.0f }
+    };
+    const Deki::Vector3 up = face == 4 ? Deki::Vector3(0.0f, 0.0f, 1.0f) : Deki::Vector3(0.0f, 1.0f, 0.0f);
+    const Deki::Mat4 viewProjection =
+        Mul(Perspective(kPi * 0.5f, 1.0f, 0.5f, 4000.0f), LookAt(m_ProbeAt, m_ProbeAt + kAhead[face], up));
+    // A face is small: its detail is as much as fits it.
+    const float pixelsAtOne = Mesh3DBackend::kProbeFace * 0.5f;
+    m_Backend->BeginProbeFace(face, m_ProbeAt);
+    for (const bool backdrops : { false, true })
+    {
+        for (const Deki::Object* root : scene->GetObjects())
+        {
+            VisitActive(
+                root,
+                [&](const Deki::Object* obj)
+                {
+                    const MeshComponent* mesh = obj->GetComponent<MeshComponent>();
+                    if (!mesh || !mesh->inMirror || mesh->mirrorsScene || mesh->wantsProbe || mesh->IsOverlay() ||
+                        mesh->IsBackdrop() != backdrops)
+                    {
+                        return;
+                    }
+                    const Mesh3D* geometry = mesh->Resolve();
+                    if (!geometry)
+                    {
+                        return;
+                    }
+                    const Deki::Mat4 model = ModelOf(obj);
+#ifdef DEKI_TRANSFORM_3D
+                    const float scale = std::max({ std::fabs(obj->GetWorldScaleX()), std::fabs(obj->GetWorldScaleY()),
+                                                   std::fabs(obj->GetWorldScaleZ()) });
+                    const Deki::Mat4 normalMatrix =
+                        Mul(RotateZ(obj->GetWorldRotation()),
+                            Mul(RotateY(obj->GetWorldRotationY()), RotateX(obj->GetWorldRotationX())));
+#else
+                    const float scale = std::max(std::fabs(obj->GetWorldScaleX()), std::fabs(obj->GetWorldScaleY()));
+                    const Deki::Mat4 normalMatrix = RotateZ(obj->GetWorldRotation());
+#endif
+                    MeshView seen;
+                    seen.toClip = Mul(viewProjection, model);
+                    seen.eye = InObjectSpace(obj, m_ProbeAt);
+                    seen.pixelsAtOne = pixelsAtOne;
+                    seen.mirror = true;
+                    geometry = mesh->ResolveSeen(seen, PixelsAcross(*geometry, model, scale) * 0.25f);
+                    if (!geometry)
+                    {
+                        return;
+                    }
+                    BuildMaterials(*mesh, m_Lit ? mesh->shading : ShadingModel::Unlit);
+                    for (const Material3D& material : m_Materials)
+                    {
+                        if (material.opacity < 1.0f)
+                        {
+                            return;
+                        }
+                    }
+                    NameDraws(obj);
+                    m_Backend->DrawMesh(*geometry, m_Materials.data(), static_cast<uint16_t>(m_Materials.size()),
+                                        seen.toClip, normalMatrix, model);
+                });
+        }
+    }
+    m_Backend->EndProbeFace();
+    if (m_ProbeFacesLeft == 0)
+    {
+        m_ProbeWhole = true;
+        m_Backend->SetProbePlace(m_ProbeAt, true);
+    }
 }
 
 void Mesh3DPass::PlanShadows(const Deki::Object* sceneObject)
@@ -646,14 +814,62 @@ void Mesh3DPass::PlanShadows(const Deki::Object* sceneObject)
         const Deki::Vector3 up =
             std::fabs(dir.y) > 0.99f ? Deki::Vector3(0.0f, 0.0f, 1.0f) : Deki::Vector3(0.0f, 1.0f, 0.0f);
         ShadowView& last = m_ShadowViews[m_Config.shadowCount];
-        if (light.kind == Light3D::Kind::Directional)
+        // The bias as a share of the map's depth: as far, in the world, as
+        // it pushed a map holding every caster as wide as this one.
+        float biasScale = 1.0f;
+        if (light.kind == Light3D::Kind::Directional && radius > kShadowReach)
+        {
+            // A world wider than kShadowReach: the map covers the ground
+            // round the camera, so its shadows stay sharp, centred on a grid
+            // so it is drawn again only when the camera crosses a line. It
+            // goes as deep as the casters that can shade that ground: none
+            // higher than the highest, none further than it reaches.
+            const float step = kShadowReach * 0.25f;
+            const Deki::Vector3 middle(std::round(m_Eye.x / step) * step, std::round(m_Eye.y / step) * step,
+                                       std::round(m_Eye.z / step) * step);
+            float nearest = 1e30f, farthest = -1e30f;
+            for (int corner = 0; corner < 8; ++corner)
+            {
+                const Deki::Vector3 p((corner & 1) ? hi.x : lo.x, (corner & 2) ? hi.y : lo.y,
+                                      (corner & 4) ? hi.z : lo.z);
+                const float along = (p - middle).Dot(dir);
+                nearest = std::min(nearest, along);
+                farthest = std::max(farthest, along);
+            }
+            const float rise = std::max(-dir.y, 0.05f);
+            nearest = std::max(nearest, -(hi.y - middle.y + kShadowReach) / rise) - 1.0f;
+            farthest = std::min(farthest, kShadowReach) + 1.0f;
+            biasScale = 3.0f * kShadowReach / (farthest - nearest);
+            const float moved = (middle - last.centre).Length() + std::fabs(kShadowReach - last.radius) +
+                                std::fabs(nearest - last.nearest) + std::fabs(farthest - last.farthest);
+            if (last.valid && dir.Dot(last.direction) > 0.99999f && moved <= 1e-3f)
+            {
+                map.viewProjection = last.viewProjection;
+            }
+            else
+            {
+                const Deki::Vector3 eye = middle + dir * (nearest - 0.5f);
+                map.viewProjection = Mul(
+                    Ortho(-kShadowReach, kShadowReach, -kShadowReach, kShadowReach, 0.5f, farthest - nearest + 0.5f),
+                    LookAt(eye, middle, up));
+                last.valid = true;
+                last.direction = dir;
+                last.centre = middle;
+                last.radius = kShadowReach;
+                last.nearest = nearest;
+                last.farthest = farthest;
+                last.viewProjection = map.viewProjection;
+            }
+        }
+        else if (light.kind == Light3D::Kind::Directional)
         {
             // The sun's view of a box holding every caster, from beyond it.
             // As it was while the sun has turned less than a quarter of a
             // degree and the box is the same: the map then need not be drawn
             // again (DrawShadows).
             constexpr float kTurn = 0.99999f;  // cos(0.256 degrees)
-            const float moved = (centre - last.centre).Length() + std::fabs(radius - last.radius);
+            const float moved = (centre - last.centre).Length() + std::fabs(radius - last.radius) +
+                                std::fabs(last.nearest) + std::fabs(last.farthest);
             if (last.valid && dir.Dot(last.direction) > kTurn && moved <= radius * 1e-4f)
             {
                 map.viewProjection = last.viewProjection;
@@ -667,6 +883,8 @@ void Mesh3DPass::PlanShadows(const Deki::Object* sceneObject)
                 last.direction = dir;
                 last.centre = centre;
                 last.radius = radius;
+                last.nearest = 0.0f;
+                last.farthest = 0.0f;
                 last.viewProjection = map.viewProjection;
             }
         }
@@ -680,7 +898,7 @@ void Mesh3DPass::PlanShadows(const Deki::Object* sceneObject)
                     LookAt(light.position, light.position + dir, up));
         }
         map.resolution = static_cast<int>(shadowLight.resolution);
-        map.bias = shadowLight.bias;
+        map.bias = shadowLight.bias * biasScale;
         light.shadow = m_Config.shadowCount++;
     }
 }
@@ -714,6 +932,7 @@ void Mesh3DPass::DrawShadows()
             view.toClip = Mul(m_Config.shadows[slot].viewProjection, caster.model);
             view.eye = InObjectSpace(caster.object, m_Eye);
             view.pixelsAtOne = m_PixelsAtOne;
+            view.shadow = true;
             constexpr float kFinest = 1e6f;
             return caster.mesh->ResolveSeen(view, kFinest);
         };
@@ -735,6 +954,7 @@ void Mesh3DPass::DrawShadows()
                 continue;
             }
             BuildMaterials(*caster.mesh, ShadingModel::Unlit);
+            StillShadow(*caster.mesh);
             key.Add(*geometry, m_Materials.data(), m_Materials.size());
         }
         if (m_Backend->KeepsShadowMap(slot, key.Value()))
@@ -749,6 +969,7 @@ void Mesh3DPass::DrawShadows()
                 continue;
             }
             BuildMaterials(*caster.mesh, ShadingModel::Unlit);
+            StillShadow(*caster.mesh);
             m_Backend->DrawShadowCaster(slot, *geometry, m_Materials.data(), static_cast<uint16_t>(m_Materials.size()),
                                         caster.model);
         }
@@ -881,11 +1102,25 @@ void Mesh3DPass::GatherLights(const Deki::Object* sceneObject)
 #endif
 }
 
+void Mesh3DPass::DrawGround()
+{
+    for (size_t i = 0; i < m_GroundCount; ++i)
+    {
+        const Backdrop& ground = m_Ground[i];
+        NameDraws(ground.object);
+        m_Backend->DrawMesh(*ground.geometry, ground.materials.data(), static_cast<uint16_t>(ground.materials.size()),
+                            ground.mvp, ground.normalMatrix, ground.model);
+        DebugStep("3D ground", ground.object, *ground.geometry, ground.materials.size(), nullptr, 0.0f);
+    }
+    m_GroundCount = 0;
+}
+
 void Mesh3DPass::DrawBackdrops()
 {
     for (size_t i = 0; i < m_BackdropCount; ++i)
     {
         const Backdrop& backdrop = m_Backdrops[i];
+        NameDraws(backdrop.object);
         m_Backend->DrawMesh(*backdrop.geometry, backdrop.materials.data(),
                             static_cast<uint16_t>(backdrop.materials.size()), backdrop.mvp, backdrop.normalMatrix,
                             backdrop.model);
@@ -899,6 +1134,7 @@ void Mesh3DPass::DrawOverlays()
     for (size_t i = 0; i < m_OverlayCount; ++i)
     {
         const Backdrop& overlay = m_Overlays[i];
+        NameDraws(overlay.object);
         m_Backend->DrawMesh(*overlay.geometry, overlay.materials.data(),
                             static_cast<uint16_t>(overlay.materials.size()), overlay.mvp, overlay.normalMatrix,
                             overlay.model);
@@ -921,6 +1157,7 @@ void Mesh3DPass::DrawLaidOver()
             geometry.submeshes = laid.parts.data();
             geometry.submeshCount = static_cast<uint16_t>(laid.parts.size());
         }
+        NameDraws(laid.object);
         m_Backend->DrawMesh(geometry, laid.materials.data(), static_cast<uint16_t>(laid.materials.size()), laid.mvp,
                             laid.normalMatrix, laid.model);
         DebugStep("3D laid over", nullptr, geometry, laid.materials.size(), nullptr, 0.0f);
@@ -930,6 +1167,7 @@ void Mesh3DPass::DrawLaidOver()
 
 void Mesh3DPass::EndBatch()
 {
+    DrawGround();
     DrawBackdrops();
     DrawLaidOver();
     DrawOverlays();
@@ -950,6 +1188,7 @@ void Mesh3DPass::Flush()
         return;
     }
     EndBatch();
+    m_TimedSeen = 0;
     m_Backend->BeginFrame(m_Buffer, m_Width, m_Height, m_Format, m_Config);
 }
 
@@ -1008,34 +1247,39 @@ void Mesh3DPass::Execute(Deki::Object* obj, DekiRendering::RenderContext& ctx)
     const float scale = std::max(std::fabs(obj->GetWorldScaleX()), std::fabs(obj->GetWorldScaleY()));
 #endif
     const float pixelsAcross = PixelsAcross(*geometry, model, scale);
-    // Small enough on the screen, an object with an Impostor draws as its
-    // picture. A little larger than that the picture comes in over the mesh,
-    // more of it the smaller the mesh is, so the one gives way to the other
-    // with nothing seen to change. That takes laying one thing over another,
-    // which the GPU does; in software the mesh gives way at once.
-#ifdef DEKI_FEATURE_3D_IMPOSTORS
-    const ImpostorComponent* impostor = obj->GetComponent<ImpostorComponent>();
-    const float givesWay = impostor ? impostor->pixels : 0.0f;
-    const float comesIn = givesWay * (m_Backend != &m_Raster ? kPictureComesIn : 1.0f);
-    const ImpostorAsset* pictures = impostor && pixelsAcross < comesIn ? impostor->Pictures() : nullptr;
-#else
-    const ImpostorAsset* pictures = nullptr;
-    constexpr float givesWay = 0.0f;
-    constexpr float comesIn = 1.0f;
-#endif
+    // Small enough on the screen, an object with a stand-in draws as that. A
+    // little larger the stand-in comes in over the mesh, more of it the
+    // smaller the mesh is, so the one gives way to the other with nothing
+    // seen to change. That takes laying one thing over another, which the
+    // GPU does; in software the mesh gives way at once.
+    const bool onGpu = m_Backend != &m_Raster;
+    MeshStandInComponent* standIn = const_cast<MeshStandInComponent*>(obj->GetComponent<MeshStandInComponent>());
+    const float givesWay = standIn ? standIn->GivesWayAt() : 0.0f;
+    const float comesIn = givesWay * (onGpu ? kStandInComesIn : 1.0f);
+    if (pixelsAcross >= comesIn)
+    {
+        standIn = nullptr;
+    }
     float shows = 1.0f;
-    if (pictures && pixelsAcross > givesWay)
+    if (standIn && pixelsAcross > givesWay)
     {
         const float t = (comesIn - pixelsAcross) / (comesIn - givesWay);
         shows = t * t * (3.0f - 2.0f * t);
     }
-    const bool drawsMesh = !pictures || shows < 1.0f;
+    MeshView view;
+    view.toClip = Mul(m_ViewProjection, model);
+    view.eye = InObjectSpace(obj, m_Eye);
+    view.pixelsAtOne = m_PixelsAtOne;
+    const Mesh3D* standsIn = nullptr;
+    const Material3D* standInMaterials = nullptr;
+    uint16_t standInCount = 0;
+    if (standIn)
+    {
+        standsIn = standIn->ProvideStandIn(view, shows, onGpu, standInMaterials, standInCount);
+    }
+    const bool drawsMesh = !standsIn || shows < 1.0f;
     if (drawsMesh)
     {
-        MeshView view;
-        view.toClip = Mul(m_ViewProjection, model);
-        view.eye = InObjectSpace(obj, m_Eye);
-        view.pixelsAtOne = m_PixelsAtOne;
         geometry = mesh->ResolveSeen(view, pixelsAcross);
         if (!geometry)
         {
@@ -1099,11 +1343,14 @@ void Mesh3DPass::Execute(Deki::Object* obj, DekiRendering::RenderContext& ctx)
     }
 
     // A backdrop waits for the batch's other meshes, which hide parts of it,
-    // and an overlay for the backdrops too, which it is laid over. So does a
-    // mesh with a material laid over what is behind it, as water is: what
-    // shows through it must be drawn first, and where it is in the hierarchy
-    // should not decide that. Its solid parts do not wait: drawn in their
-    // turn, a GPU skips what they hide, which it cannot once that is drawn.
+    // and so does ground for the solid ones that stand on it, wherever it is
+    // in the hierarchy (a terrain is often their parent, so it would be
+    // drawn, and its pixels shaded, first). An overlay waits for the
+    // backdrops too, which it is laid over. So does a mesh with a material
+    // laid over what is behind it, as water is: what shows through it must
+    // be drawn first, and where it is in the hierarchy should not decide
+    // that. Its solid parts do not wait: drawn in their turn, a GPU skips
+    // what they hide, which it cannot once that is drawn.
     const bool overlay = drawsMesh && mesh->IsOverlay();
     const bool backdropped = drawsMesh && mesh->IsBackdrop();
     bool laidOver = false;
@@ -1111,16 +1358,21 @@ void Mesh3DPass::Execute(Deki::Object* obj, DekiRendering::RenderContext& ctx)
     {
         laidOver = laidOver || m_Materials[i].opacity < 1.0f;
     }
-    if (drawsMesh && (backdropped || overlay || laidOver))
+    const bool ground = drawsMesh && !overlay && !backdropped && !laidOver && mesh->IsGround();
+    if (drawsMesh && (backdropped || overlay || laidOver || ground))
     {
-        std::vector<Backdrop>& list = overlay ? m_Overlays : (laidOver ? m_LaidOver : m_Backdrops);
-        size_t& count = overlay ? m_OverlayCount : (laidOver ? m_LaidOverCount : m_BackdropCount);
+        std::vector<Backdrop>& list = overlay ? m_Overlays : laidOver ? m_LaidOver : ground ? m_Ground : m_Backdrops;
+        size_t& count = overlay    ? m_OverlayCount
+                        : laidOver ? m_LaidOverCount
+                        : ground   ? m_GroundCount
+                                   : m_BackdropCount;
         if (count == list.size())
         {
             list.emplace_back();
         }
         Backdrop& backdrop = list[count++];
         backdrop.geometry = geometry;
+        backdrop.object = obj;
         backdrop.parts.clear();
         if (laidOver)
         {
@@ -1141,6 +1393,7 @@ void Mesh3DPass::Execute(Deki::Object* obj, DekiRendering::RenderContext& ctx)
                 Mesh3D solid = *geometry;
                 solid.submeshes = m_SolidParts.data();
                 solid.submeshCount = static_cast<uint16_t>(m_SolidParts.size());
+                NameDraws(obj);
                 m_Backend->DrawMesh(solid, m_Materials.data(), static_cast<uint16_t>(m_Materials.size()),
                                     Mul(m_ViewProjection, model), normalMatrix, model);
                 DebugStep("3D mesh", obj, solid, m_Materials.size(), shader, pixelsAcross);
@@ -1159,21 +1412,34 @@ void Mesh3DPass::Execute(Deki::Object* obj, DekiRendering::RenderContext& ctx)
     // The mesh first: a picture coming in is laid over it.
     if (drawsMesh)
     {
+        NameDraws(obj);
         m_Backend->DrawMesh(*geometry, m_Materials.data(), static_cast<uint16_t>(m_Materials.size()),
                             Mul(m_ViewProjection, model), normalMatrix, model);
         DebugStep("3D mesh", obj, *geometry, m_Materials.size(), shader, pixelsAcross);
     }
-#ifdef DEKI_FEATURE_3D_IMPOSTORS
-    if (pictures)
+    if (standsIn)
     {
-        DrawImpostor(obj, *pictures, model, normalMatrix, shading, shows);
-        if (DekiRendering::FrameDebug::Capturing())
+        DEKI_PROFILE_SCOPE_C("rendering", "3D stand-in");
+        // In the Mesh's shading, as the mesh it stands in for.
+        m_StandInMaterials.assign(standInMaterials, standInMaterials + standInCount);
+        for (Material3D& material : m_StandInMaterials)
         {
-            DebugStep("3D impostor", obj, *geometry, 1, nullptr, pixelsAcross);
+            material.shading = shading;
         }
+        NameDraws(obj);
+        m_Backend->DrawMesh(*standsIn, m_StandInMaterials.data(), static_cast<uint16_t>(m_StandInMaterials.size()),
+                            Mul(m_ViewProjection, model), normalMatrix, model);
+        DebugStep("3D stand-in", obj, *standsIn, m_StandInMaterials.size(), nullptr, pixelsAcross);
     }
-#endif
     m_Pending = true;
+}
+
+void Mesh3DPass::NameDraws(const Deki::Object* obj)
+{
+    if (m_Backend && m_Backend->TimesDraws())
+    {
+        m_Backend->NameDraws(obj ? obj->GetName().c_str() : "");
+    }
 }
 
 void Mesh3DPass::DebugStep(const char* name, const Deki::Object* obj, const Mesh3D& geometry, size_t materials,
@@ -1205,188 +1471,64 @@ void Mesh3DPass::DebugStep(const char* name, const Deki::Object* obj, const Mesh
     {
         details.push_back({ "Size on screen", std::to_string(static_cast<int>(pixelsAcross)) + " px" });
     }
+    const float ms = TimedDraws(details);
     // The GPU's picture, before it is laid over the frame; the software
-    // rasteriser draws straight into the frame.
+    // rasteriser draws straight into the frame. Kept when timed, changed or not.
     if (m_Backend->ReadTarget(m_DebugPixels, m_DebugWidth, m_DebugHeight))
     {
         DekiRendering::FrameDebug::AddStepRgba("3D", m_DebugPixels.data(), m_DebugWidth, m_DebugHeight, name, obj,
-                                               std::move(details));
+                                               std::move(details), ms >= 0.0f);
     }
     else if (m_Buffer)
     {
         DekiRendering::FrameDebug::AddStep("Frame", m_Buffer, m_Width, m_Height, m_Format, name, obj,
-                                           std::move(details));
+                                           std::move(details), ms >= 0.0f);
+    }
+    if (ms >= 0.0f)
+    {
+        TimeStep(ms, false);
     }
 }
 
-#ifdef DEKI_FEATURE_3D_IMPOSTORS
-void Mesh3DPass::DrawImpostor(const Deki::Object* obj, const ImpostorAsset& pictures, const Deki::Mat4& model,
-                              const Deki::Mat4& rotation, ShadingModel shading, float shows)
+float Mesh3DPass::TimedDraws(std::vector<std::pair<std::string, std::string>>& details) const
 {
-    DEKI_PROFILE_SCOPE_C("rendering", "3D impostor");
-    const ImpostorShape& shape = pictures.Shape();
-
-    // The eye in the object's own space: its line of sight picks the picture.
-    const Deki::Vector3 eye = InObjectSpace(obj, m_Eye);
-    Deki::Vector3 toward = eye - shape.middle;
-    if (toward.LengthSquared() < 1e-12f)
+    const std::vector<DrawTime>* timed = m_Backend->DrawTimesSoFar();
+    if (!timed || m_TimedSeen >= timed->size())
     {
-        return;  // the eye is at its middle: there is no side to see it from
+        return -1.0f;
     }
-    toward.Normalize();
-    float gridI = 0.0f;
-    float gridJ = 0.0f;
-    GridPlaceOf(shape, toward, gridI, gridJ);
-
-    const Texture3D& image = pictures.Pictures();
-    const float cornerX[4] = { -1.0f, 1.0f, 1.0f, -1.0f };
-    const float cornerY[4] = { -1.0f, -1.0f, 1.0f, 1.0f };
-    const uint16_t indices[6] = { 0, 1, 2, 0, 2, 3 };
-    VertexPNTC corners[4];
-    Submesh3D part;
-    part.indexCount = 6;
-    Mesh3D card;
-    card.vertices = corners;
-    card.vertexCount = 4;
-    card.layout = LayoutPNTC();
-    card.indices = indices;
-    card.indexCount = 6;
-    card.indexBytes = 2;
-    card.submeshes = &part;
-    card.submeshCount = 1;
-    Material3D material;
-    material.texture = &image;
-    material.alphaTest = true;
-    material.shading = shading;
-    const auto bound = [&]()
+    float ms = 0.0f;
+    for (size_t i = m_TimedSeen; i < timed->size(); ++i)
     {
-        Deki::Vector3 low(1e30f, 1e30f, 1e30f);
-        Deki::Vector3 high(-1e30f, -1e30f, -1e30f);
-        for (const VertexPNTC& vertex : corners)
-        {
-            low = Deki::Vector3(std::min(low.x, vertex.position.x), std::min(low.y, vertex.position.y),
-                                std::min(low.z, vertex.position.z));
-            high = Deki::Vector3(std::max(high.x, vertex.position.x), std::max(high.y, vertex.position.y),
-                                 std::max(high.z, vertex.position.z));
-        }
-        card.boundsMin = low;
-        card.boundsMax = high;
-    };
+        ms += (*timed)[i].ms;
+    }
+    char text[64];
+    std::snprintf(text, sizeof(text), "%.2f ms in %u draws", static_cast<double>(ms),
+                  static_cast<unsigned>(timed->size() - m_TimedSeen));
+    details.insert(details.begin(), { "GPU, drawn alone", text });
+    return ms;
+}
 
-    ImpostorBlend blend = BlendAt(shape, gridI, gridJ);
-    if (m_Backend == &m_Raster)
+void Mesh3DPass::TimeStep(float ms, bool objects)
+{
+    const std::vector<DrawTime>* timed = m_Backend->DrawTimesSoFar();
+    if (!timed)
     {
-        // In software: the one picture nearest the line of sight, on a card
-        // where it was taken, lit as a whole.
-        const int i = blend.i[0];
-        const int j = blend.j[0];
-        const ImpostorFrame frame = FrameAt(shape, i, j);
-        // Half a texel in from the picture's edge, so its neighbours never show.
-        const float left = (static_cast<float>(i * pictures.FrameWidth()) + 0.5f) / static_cast<float>(image.width);
-        const float right =
-            (static_cast<float>((i + 1) * pictures.FrameWidth()) - 0.5f) / static_cast<float>(image.width);
-        const float top = (static_cast<float>(j * pictures.FrameHeight()) + 0.5f) / static_cast<float>(image.height);
-        const float bottom =
-            (static_cast<float>((j + 1) * pictures.FrameHeight()) - 0.5f) / static_cast<float>(image.height);
-        for (int corner = 0; corner < 4; ++corner)
-        {
-            VertexPNTC& vertex = corners[corner];
-            vertex.position = shape.middle + frame.right * (cornerX[corner] * frame.halfWidth) +
-                              frame.up * (cornerY[corner] * frame.halfHeight);
-            vertex.normal = (frame.toward + Deki::Vector3(0.0f, 0.5f, 0.0f)).Normalized();
-            vertex.u = cornerX[corner] < 0.0f ? left : right;
-            vertex.v = cornerY[corner] < 0.0f ? bottom : top;
-            vertex.color = 0xFFFFFFFFu;
-        }
-        bound();
-        m_Backend->DrawMesh(card, &material, 1, Mul(m_ViewProjection, model), rotation, model);
         return;
     }
-
-    // On the GPU: one card facing the eye, made of the three pictures round
-    // the line of sight, pixel by pixel. Mostly the nearest: the others come
-    // in only close to where they take over, so going round the object one
-    // picture turns into the next without the object showing twice for long.
-    float whole = 0.0f;
-    for (float& share : blend.share)
+    std::vector<DekiRendering::FrameDebug::DrawCall> calls;
+    for (size_t i = m_TimedSeen; i < timed->size(); ++i)
     {
-        share = share * share * share;
-        whole += share;
+        const DrawTime& draw = (*timed)[i];
+        DekiRendering::FrameDebug::DrawCall& call = calls.emplace_back();
+        call.name = "part " + std::to_string(draw.part) + (draw.ownShader ? ", own shader" : "");
+        call.object = objects ? draw.object : std::string();
+        call.triangles = draw.triangles;
+        call.gpuMs = draw.ms;
     }
-    // The card: as wide and as tall as the object is from here, and a little
-    // over, since a picture taken from one side reaches past it from another.
-    constexpr float kRoom = 1.06f;
-    const ImpostorFrame facing = ImpostorMath::FrameToward(shape, toward);
-    const float across = facing.halfWidth * kRoom;
-    const float up = facing.halfHeight * kRoom;
-    const float reach = shape.Reach();
-    PictureBlend made;
-    made.frames = static_cast<float>(shape.frames);
-    for (int which = 0; which < 3; ++which)
-    {
-        const ImpostorFrame frame = FrameAt(shape, blend.i[which], blend.j[which]);
-        PictureBlend::Picture& picture = made.picture[which];
-        picture.share = blend.share[which] / whole;
-        picture.corner[0] =
-            static_cast<float>(blend.i[which] * pictures.FrameWidth()) / static_cast<float>(image.width);
-        picture.corner[1] =
-            static_cast<float>(blend.j[which] * pictures.FrameHeight()) / static_cast<float>(image.height);
-        // A place on the card is seen along the line of sight; where that
-        // line meets the picture's own plane is the place on the picture.
-        const float turned = std::max(toward.Dot(frame.toward), 0.2f);
-        const auto onPicture = [&](const Deki::Vector3& onCard)
-        { return onCard - toward * (onCard.Dot(frame.toward) / turned); };
-        const Deki::Vector3 acrossThere = onPicture(facing.right * across);
-        const Deki::Vector3 upThere = onPicture(facing.up * up);
-        picture.lies[0] = acrossThere.Dot(frame.right) / (2.0f * frame.halfWidth);
-        picture.lies[1] = upThere.Dot(frame.right) / (2.0f * frame.halfWidth);
-        picture.lies[2] = -acrossThere.Dot(frame.up) / (2.0f * frame.halfHeight);
-        picture.lies[3] = -upThere.Dot(frame.up) / (2.0f * frame.halfHeight);
-        // And a surface nearer than that plane is seen further along it.
-        picture.moves[0] = toward.Dot(frame.right) / turned * reach / (2.0f * frame.halfWidth);
-        picture.moves[1] = -toward.Dot(frame.up) / turned * reach / (2.0f * frame.halfHeight);
-    }
-    // A share too small to see is not worth its reads.
-    constexpr float kLeastShare = 0.02f;
-    for (int which = 1; which < 3; ++which)
-    {
-        if (made.picture[which].share < kLeastShare)
-        {
-            made.picture[0].share += made.picture[which].share;
-            made.picture[which].share = 0.0f;
-        }
-    }
-    material.pictures = &made;
-    material.opacity = shows;
-
-    // Laid over its own mesh, the card is drawn nearer the eye by as much as
-    // the object reaches towards it, each corner along its own line of
-    // sight: it lands on the same pixels, in front of the mesh it stands in
-    // the middle of.
-    const float nearer =
-        shows < 1.0f ? (shape.radius * std::hypot(toward.x, toward.z) + shape.halfHeight * std::fabs(toward.y)) * 1.05f
-                     : 0.0f;
-    for (int corner = 0; corner < 4; ++corner)
-    {
-        VertexPNTC& vertex = corners[corner];
-        vertex.position = shape.middle + facing.right * (cornerX[corner] * across) + facing.up * (cornerY[corner] * up);
-        vertex.normal = toward;
-        if (nearer > 0.0f)
-        {
-            const Deki::Vector3 sight = eye - vertex.position;
-            const float distance = sight.Length();
-            // Never past the eye.
-            vertex.position = vertex.position + sight * (std::min(nearer, distance * 0.9f) / std::max(distance, 1e-6f));
-        }
-        // 0 to 1 across the card and up it, which is what the pictures are found by.
-        vertex.u = cornerX[corner] * 0.5f + 0.5f;
-        vertex.v = cornerY[corner] * 0.5f + 0.5f;
-        vertex.color = 0xFFFFFFFFu;
-    }
-    bound();
-    m_Backend->DrawMesh(card, &material, 1, Mul(m_ViewProjection, model), rotation, model);
+    m_TimedSeen = timed->size();
+    DekiRendering::FrameDebug::TimeLastStep(ms, std::move(calls));
 }
-#endif  // DEKI_FEATURE_3D_IMPOSTORS
 
 float Mesh3DPass::PixelsAcross(const Mesh3D& mesh, const Deki::Mat4& model, float scale) const
 {
@@ -1397,6 +1539,20 @@ float Mesh3DPass::PixelsAcross(const Mesh3D& mesh, const Deki::Mat4& model, floa
     // With the camera inside the ball it fills the screen and more.
     constexpr float kFillsTheScreen = 1e6f;
     return w > across * 0.5f ? across * m_PixelsAtOne / w : kFillsTheScreen;
+}
+
+void Mesh3DPass::StillShadow(const MeshComponent& mesh)
+{
+    // Its still shape: without the shader that moves it, the shadow map's key
+    // stays the same frame to frame and the map is kept.
+    if (mesh.stillShadow)
+    {
+        for (Material3D& material : m_Materials)
+        {
+            material.shader = nullptr;
+            material.shaderUse = nullptr;
+        }
+    }
 }
 
 void Mesh3DPass::BuildMaterials(const MeshComponent& mesh, ShadingModel shading)
@@ -1426,7 +1582,8 @@ void Mesh3DPass::BuildMaterials(const MeshComponent& mesh, ShadingModel shading)
         m_Materials.emplace_back();
     }
 
-    // The component's shader draws every material, where a GPU draws them.
+    // The component's shader draws every material, where a GPU draws them;
+    // without one, a material a mesh source gave a shader of its own keeps it.
     const DekiRendering::ShaderAsset* shader = mesh.shader.HasGuid() ? mesh.shader.Get() : nullptr;
     const uint32_t shaderColor = mesh.shaderColor.ToABGR8888();
     for (Material3D& material : m_Materials)
@@ -1434,7 +1591,7 @@ void Mesh3DPass::BuildMaterials(const MeshComponent& mesh, ShadingModel shading)
         material.tint = MultiplyTint(material.tint, componentTint);
         material.shading = shading;
         material.doubleSided = material.doubleSided || mesh.doubleSided;
-        material.shader = shader;
+        material.shader = shader ? shader : material.shader;
         material.shaderParams = mesh.shaderParams;
         material.shaderColor = shaderColor;
     }

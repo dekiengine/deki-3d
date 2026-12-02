@@ -11,6 +11,62 @@ alongside one that has them.
 ## Unreleased
 
 ### Added
+- **Programs linked on threads of their own**: where the platform gives a
+  context to compile in on another thread (deki-rendering's
+  `GLContext::StartWorker`; the RG40XX H does), up to three threads link
+  mesh programs while the game goes on. The programs made ahead for the
+  weathers to come no longer hold the game to 3 frames a second for its
+  first seconds, the first frame's are linked side by side and the game
+  shows black until they all are, and one needed later (a mesh coming
+  into view) is left out for the frames it takes instead of stopping the
+  game for a fifth of a second and more. The programs for every material
+  are made there only if a program fails. On the RG40XX H the lake valley's
+  first start after an install shows its first whole frame after 4.7 s
+  instead of about 6, and runs at 25 to 30 frames a second while the rest
+  link, where it had seconds at 3; a start after it, 1.7 s. A Development
+  Build logs when the first whole frame is drawn.
+- **A mesh's own bytes on its corners** (`VertexLayout::dataOffset`,
+  `VertexPNTCD`): eight bytes a corner, each read as 0 to 1, that a mesh
+  shader reads as `f.data0` and `f.data1`, blended between the corners: a
+  terrain's layers, say. Only a program drawing a mesh that has them passes
+  them on (`uHasData`, written into the program); for any other they are 0.
+- **`uWind`**: the scene's wind in every mesh shader, which way it blows and
+  how far its air near the ground has moved (`Wind3D::movedX`, `movedZ`;
+  without a sky, a steady wind's). Gusts rolled by it do not jump when the
+  wind turns, as waves laid along the wind did far from the world's middle.
+- **A reflection probe** (`uProbe`, `ProbeAt`, `MeshComponent::wantsProbe`):
+  for a mesh that asks for one, the scene round it is drawn from just
+  above its middle into five 256-pixel views (round and up), one view a
+  frame and only when it moved, the sun turned or a minute has gone by. A
+  shader then reflects the scene for one read a pixel, from any angle.
+  Drawn as the mirror image is: the cheaper models, no grass.
+- **The frame before's depth** (`uLastFrameDepth`, `LastFrameDepthAt`): a
+  shader that reads it has the frame's depth kept with the frame before,
+  at the frame's own size, so it can tell what stood in front of a place
+  from what lay beyond it. Water reflecting the screen follows its line of
+  sight against it. Kept on the GPU only, and only while such a shader is
+  drawn.
+- **Each draw call's GPU time** (`RequestDrawTimes`, `DrawTime`): a frame
+  has each draw drawn again on its own into a picture of its own and timed,
+  the middle of five with an empty picture's cost taken off. A tile-based
+  GPU such as the RG40XX H's Mali shades a picture only after all its draws
+  are in, so no timer round a draw in the frame can tell its cost. The
+  Frame Debugger times the frame it takes: every 3D step and the mirror
+  image show their draw calls with what each took. While it takes a frame
+  the meshes draw into a picture of their own and are read back, also on a
+  device that composes its frame on the GPU, so each step shows there too. The `time_draws` tool
+  reads the last frame timed, and a device with its profiler on times one
+  frame by itself some seconds in and writes it to its log, each object's
+  total and the costliest draws.
+- **gCornerColour**: a shader's Displace can read the corner's colour, so a
+  mesh can carry numbers for it there (deki-placement's sway keeps how far
+  up a tree each corner is). **MeshView::shadow**: set while a mesh is
+  drawn into a shadow map, so it can give a cheaper shape with the same
+  outline.
+- **In Mirror, on a Mesh**: off keeps a mesh out of the scene's mirror
+  image, for what would not show there; set by the component that makes the
+  mesh, not saved. deki-grass's grass is kept out: on the RG40XX H that
+  spared the mirror every blade's corners.
 - **`mesh_stats`, a tool**: what the scene's meshes took to draw in the last
   frame of each picture the editor draws: draw calls and triangles into
   the frame, the mirror image and the shadow maps, and how often the
@@ -160,6 +216,13 @@ alongside one that has them.
   impostor's picture comes in this way.
 
 ### Changed
+- **Ground drawn after what stands on it**: a mesh whose source says it is
+  ground (`MeshSourceComponent::IsGround`, a terrain's) waits until the
+  batch's other solid meshes are drawn, then goes before the backdrops. A
+  terrain is often the parent of its grass and trees, so it was drawn
+  first and every pixel of it shaded, then covered; now a GPU skips what
+  they hide. On the RG40XX H, a meadow view went from 31.1 to 27.9 ms a
+  frame, with the same picture.
 - **A change of weather no longer stalls, and a game starts sooner**: on
   OpenGL ES a linked program is kept between runs as the driver hands it
   back (`glGetProgramBinary`), a file of the game's own under
@@ -206,6 +269,16 @@ alongside one that has them.
   every pixel.
 
 ### Fixed
+- The frame before was dropped every frame where 2D drew after the meshes:
+  that splits the frame's meshes into batches, and the empty batch after
+  the one that kept it said nothing had read it. Only a batch that draws
+  meshes drops it now.
+- The sun's shadows in a big world were faint and blurred: its map was
+  stretched over every caster, a 1.2 km valley at about 1.7 m a pixel, and
+  the bias grew with it. In a world wider than 150 m the map now covers the
+  ground within 150 m of the camera, on a grid so it is drawn again only
+  when the camera crosses a line, and the bias pushes as far as it did for
+  a map that wide. Trees cast clear shadows again.
 - A custom shader could draw with another's program: the program cache's
   key shifted the shader's revision by only 8 bits, and the variant's bits
   (two shadow maps, cloud shade, weather) fell on it. A sky over wet ground

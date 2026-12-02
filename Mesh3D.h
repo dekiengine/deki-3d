@@ -33,10 +33,15 @@ struct VertexLayout
     int16_t normalOffset = -1;    // 3 x float
     int16_t uvOffset = -1;        // 2 x float
     int16_t colorOffset = -1;     // uint32, 0xAABBGGRR
+    // Eight bytes of the mesh's own, each read as 0 to 1, that a GPU shader
+    // reads as f.data0 (the first four) and f.data1: a terrain's layers, say.
+    // Only a mesh that has them pays for passing them on.
+    int16_t dataOffset = -1;
 
     bool HasNormals() const { return normalOffset >= 0; }
     bool HasUVs() const { return uvOffset >= 0; }
     bool HasColors() const { return colorOffset >= 0; }
+    bool HasData() const { return dataOffset >= 0; }
 };
 
 /// Position, normal, uv, colour: the default vertex layout.
@@ -56,6 +61,29 @@ inline VertexLayout LayoutPNTC()
     l.normalOffset = static_cast<int16_t>(offsetof(VertexPNTC, normal));
     l.uvOffset = static_cast<int16_t>(offsetof(VertexPNTC, u));
     l.colorOffset = static_cast<int16_t>(offsetof(VertexPNTC, color));
+    return l;
+}
+
+/// Position, normal, uv, colour and eight bytes of the mesh's own
+/// (VertexLayout::dataOffset).
+struct VertexPNTCD
+{
+    Deki::Vector3 position;
+    Deki::Vector3 normal;
+    float u, v;
+    uint32_t color;
+    uint8_t data[8];
+};
+
+inline VertexLayout LayoutPNTCD()
+{
+    VertexLayout l;
+    l.stride = static_cast<uint16_t>(sizeof(VertexPNTCD));
+    l.positionOffset = static_cast<int16_t>(offsetof(VertexPNTCD, position));
+    l.normalOffset = static_cast<int16_t>(offsetof(VertexPNTCD, normal));
+    l.uvOffset = static_cast<int16_t>(offsetof(VertexPNTCD, u));
+    l.colorOffset = static_cast<int16_t>(offsetof(VertexPNTCD, color));
+    l.dataOffset = static_cast<int16_t>(offsetof(VertexPNTCD, data));
     return l;
 }
 
@@ -115,14 +143,6 @@ inline int TexelBytes(TexelFormat format)
     return 2;
 }
 
-/// Where a texture keeps a second image, the size of its first, beside it.
-enum class SurfaceLayer : uint8_t
-{
-    None = 0,
-    Right = 1,  // the texture is two images wide
-    Below = 2,  // the texture is two images tall
-};
-
 /// A texture the rasterizer can sample: 8-bit indices into an RGB565
 /// palette, or texels of `format`. Dimensions are powers of two so the sampler
 /// masks instead of dividing.
@@ -141,12 +161,6 @@ struct Texture3D
     // How the GPU samples it (Deki::TextureFilter, its image's setting). The
     // software rasteriser draws Point.
     Deki::TextureFilter filter = Deki::TextureFilter::Point;
-    // An impostor's pictures have a second image beside the first: which way
-    // the surface faces at each pixel, its normal in the object's own space,
-    // 0 to 1 a channel. The GPU lights each pixel of the first image from
-    // it, as the mesh the pictures are of is lit; the software rasteriser
-    // draws the first image alone. `width` and `height` are of both.
-    SurfaceLayer surface = SurfaceLayer::None;
     // A compressed texture's mipmap levels, back to back in `pixels`, each half
     // the size of the one before (at least 1). 1: the image alone; the GPU
     // cannot make mipmaps of a compressed one itself.
@@ -160,29 +174,6 @@ struct Texture3D
     uint16_t layers = 1;
 
     bool Valid() const { return pixels != nullptr && width > 0 && height > 0; }
-};
-
-/// How an impostor's card is made of the three pictures round the line of
-/// sight (Material3D::pictures). The card's own texture coordinates run 0 to
-/// 1 across it and up it; each picture says where on itself a place on the
-/// card is, and the GPU blends the three, pixel by pixel.
-struct PictureBlend
-{
-    struct Picture
-    {
-        float corner[2];  // its top left corner in the image, in texture coordinates
-        // How far a texel moves for a whole depth, seen from the line of sight
-        // and not from where the picture was taken: in the picture's own
-        // measure, 0 to 1 across it and down it.
-        float moves[2];
-        // The card in the picture's measure: with the card's across and up
-        // each -1 to 1, a place on it is at across * lies[0] + up * lies[1] +
-        // 0.5 over the picture, and across * lies[2] + up * lies[3] + 0.5 down it.
-        float lies[4];
-        float share;  // how much of the pixel it is; the three add up to 1
-    };
-    Picture picture[3];
-    float frames = 8.0f;  // pictures to a side of the image
 };
 
 struct Material3D
@@ -204,10 +195,6 @@ struct Material3D
     // after it, as water does the sky and the rain beyond it: it writes
     // depth where it is drawn, however little of it shows there.
     bool hides = false;
-    // With a texture that has a surface image (Texture3D::surface): the
-    // impostor's card this material draws, as the pictures it is blended
-    // from. The GPU only. Null draws the texture as any other.
-    const PictureBlend* pictures = nullptr;
 
     // A GPU shader drawing this material (deki-rendering's ShaderAsset), and
     // what it reads as uParams and uColor. The software rasteriser draws the
@@ -220,6 +207,14 @@ struct Material3D
     // shader takes for one value costs nothing for another: on a small GPU
     // a branch on a uniform carries the code of both ways.
     uint8_t shaderVariant = 0;
+    // Which of `shader`'s programs draws the material: null for the meshes'
+    // own ("mesh", with Shade() and Displace()), or the name of a use another
+    // package registered (deki-rendering's ShaderUses.h) with its own vertex
+    // and pixel stages, for what the meshes' cannot do: cards placed by the
+    // GPU, say. Its head is the meshes' (editor/MeshShaderUse.h), so it reads
+    // the same uniforms and vertices. A text that outlives the material, 23
+    // letters at most. The GPU only.
+    const char* shaderUse = nullptr;
     // More images for `shader`, which reads them as uTexture1 to uTexture6,
     // each with its own filter, mipmaps and wrapping (uTextures says which
     // are set, bit 0 for uTexture1). A texture of its own repeats on its own,
@@ -277,6 +272,31 @@ struct Weather3D
 {
     float wet = 0.0f;
     float snow = 0.0f;
+};
+
+/// The scene's wind (MeshSourceComponent::ProvideWind, a backdrop's: a sky
+/// turns it and has it rise and fall): which way it blows, level (a unit x
+/// and z), and how hard, 0 to 1. Grass and trees bend with it (SceneWind),
+/// so they move the way the clouds go.
+///
+/// And how far the air near the ground has moved, in metres (x and z),
+/// along whichever way the wind blew: 0 to kRepeat, as it starts again
+/// there. Shaders read it as uWind.zw and roll gusts across the ground
+/// by it, so a wind that turns changes the way they go and nothing jumps.
+/// A pattern they roll should repeat every kRepeat metres.
+struct Wind3D
+{
+    /// How far the air moves before movedX and movedZ start again, metres.
+    static constexpr float kRepeat = 2048.0f;
+    /// How fast the air near the ground moves at full strength, metres a
+    /// second: how fast gusts roll across grass.
+    static constexpr float kGustSpeed = 6.0f;
+
+    float towardX = 0.83f;
+    float towardZ = 0.56f;
+    float strength = 1.0f;
+    float movedX = 0.0f;
+    float movedZ = 0.0f;
 };
 
 /// The shade clouds cast: a map laid flat over the world, repeating, whose

@@ -6,6 +6,7 @@
 #include "GLMesh3DBackend.h"
 
 #include "deki-rendering/Etc2.h"
+#include "deki-rendering/FrameDebug.h"
 #include "deki-rendering/GLApi.h"
 #include "deki-rendering/GLGpuTimer.h"
 #include "deki-rendering/GLPresenter.h"
@@ -13,6 +14,7 @@
 #include "Math3D.h"
 #include "deki-rendering/ShaderAsset.h"
 #include "deki-rendering/PixelFormat.h"
+#include "deki-rendering/RenderProfiler.h"
 
 #include <deki/LogSystem.h>
 #include <deki/providers/FileSystem.h>
@@ -20,8 +22,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <condition_variable>
 #include <cstdio>
 #include <chrono>
+#include <deque>
+#include <mutex>
+#include <thread>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -81,8 +87,7 @@ void FixUniform(std::string& text, const char* name, int value)
 }
 
 /// The texture mode the shaders read (uTexMode): 0 none, 1 its colour, 2 its
-/// coverage alone, 3 and 4 an impostor's pictures lit from the surface image
-/// to their right or below.
+/// coverage alone.
 int TexModeOf(const Material3D& material)
 {
     const Texture3D* tex = material.texture;
@@ -94,10 +99,6 @@ int TexModeOf(const Material3D& material)
     {
         return 2;
     }
-    if (material.pictures && tex->surface != SurfaceLayer::None)
-    {
-        return tex->surface == SurfaceLayer::Right ? 3 : 4;
-    }
     return 1;
 }
 
@@ -107,6 +108,8 @@ enum Attribute : GLuint
     kNormal = 1,
     kUV = 2,
     kColor = 3,
+    kData0 = 4,  // VertexLayout::dataOffset's first four bytes
+    kData1 = 5,  // and the next four
 };
 
 /// The texels of `tex` as RGBA8, which every GL takes. Holes get alpha 0, as
@@ -207,7 +210,9 @@ public:
 
     ~GLDevice()
     {
-        if (!m_Context->MakeCurrent())
+        const bool current = m_Context->MakeCurrent();
+        StopLinker(current);
+        if (!current)
         {
             return;  // the context goes with its objects
         }
@@ -241,17 +246,18 @@ public:
 
     struct Uniforms
     {
-        GLint mvp, model, normalMatrix, ambient, ambientGround, lightCount, shading, hasNormals, affine, snap, viewport;
+        GLint mvp, model, normalMatrix, ambient, ambientGround, lightCount, shading, hasNormals, hasData, affine, snap,
+            viewport;
         GLint texture, texMode, alphaTest, tint, opacity, time, params, color;
         GLint shadowMatrix0, shadowMatrix1, shadowBias, shadowMap0, shadowMap1, shadowMaps;
         GLint lightPosition[RasterConfig::kMaxLights], lightDirection[RasterConfig::kMaxLights];
         GLint lightColor[RasterConfig::kMaxLights], lightCone[RasterConfig::kMaxLights];
-        GLint picture[9];
         GLint textures, shaderTexture[Material3D::kShaderTextures], shaderArray;
         GLint haze, hazeSun, hazeToward, eye, hazed;
         GLint cloudShade, inMirror, cloudPlace, cloudMap, shadowClouded, cloudThrough;
-        GLint weathered, weather, snowWhite, laidOver;
-        GLint lastFrame, lastFrameAt, mirror, waterLevel, graded, grade, gradeLift;
+        GLint weathered, weather, snowWhite, laidOver, casting;
+        GLint lastFrame, lastFrameAt, lastFrameDepth, mirror, waterLevel, wind, graded, grade, gradeLift;
+        GLint probe, probePlace;
     };
     struct Program
     {
@@ -265,6 +271,13 @@ public:
         bool readsLastFrame = false;
         // Whether it reads the mirror image (uMirror).
         bool readsMirror = false;
+        // Whether it reads the frame before's depth (uLastFrameDepth), kept
+        // with the frame for those that do.
+        bool readsLastDepth = false;
+        // Whether it reads the reflection probe (uProbe).
+        bool readsProbe = false;
+        // Being linked on the linker's thread (QueueLink): id 0 until it is.
+        bool linking = false;
     };
 
     /// What a program is made for: the values a material fixes, written
@@ -274,8 +287,8 @@ public:
         bool cutout = false;  // the alpha test (MeshShaderUse.h): the version with the discard
         uint8_t shading = 0;  // ShadingModel
         bool hasNormals = false;
-        uint8_t texMode = 0;     // TexModeOf
-        uint8_t shadowMaps = 0;  // the frame's shadow maps (RasterConfig::shadowCount)
+        uint8_t texMode = 0;      // TexModeOf
+        uint8_t shadowMaps = 0;   // the frame's shadow maps (RasterConfig::shadowCount)
         bool cloudShade = false;  // the frame has the clouds' shade (RasterConfig::clouds)
         uint8_t weathered = 0;    // the surfaces' weather (RasterConfig::weather): 0 none, 1 wet, 2 with snow
         bool laidOver = false;    // the material is laid over what is drawn already (Material3D::opacity)
@@ -283,6 +296,20 @@ public:
         bool affine = false;      // texturing without perspective correction (RasterConfig::perspectiveCorrect)
         bool mirror = false;      // drawn into the mirror image (BeginMirror)
         bool graded = false;      // the frame has a colour grade (RasterConfig::grade)
+        bool casting = false;     // drawn into a shadow map (DrawShadowCaster)
+        bool hasData = false;     // the mesh has bytes of its own (VertexLayout::dataOffset)
+        // Which of the shader's programs (Material3D::shaderUse); empty for
+        // the meshes' own.
+        char use[24] = {};
+
+        void SetUse(const char* name)
+        {
+            use[0] = 0;
+            if (name)
+            {
+                std::snprintf(use, sizeof(use), "%s", name);
+            }
+        }
 
         uint32_t Key() const
         {
@@ -290,7 +317,20 @@ public:
                    static_cast<uint32_t>(texMode & 7u) << 4 | static_cast<uint32_t>(shadowMaps & 3u) << 7 |
                    (cloudShade ? 1u : 0u) << 9 | static_cast<uint32_t>(weathered & 3u) << 10 |
                    (laidOver ? 1u : 0u) << 12 | static_cast<uint32_t>(own & 3u) << 13 | (affine ? 1u : 0u) << 15 |
-                   (mirror ? 1u : 0u) << 16 | (graded ? 1u : 0u) << 17;
+                   (mirror ? 1u : 0u) << 16 | (graded ? 1u : 0u) << 17 | (casting ? 1u : 0u) << 18 |
+                   (hasData ? 1u : 0u) << 19 | UseBits() << 20;
+        }
+
+        /// 12 bits of the use's name, 0 for the meshes' own: a shader has
+        /// one or two uses, so two of them never share these.
+        uint32_t UseBits() const
+        {
+            uint32_t hash = 0;
+            for (const char* c = use; *c; ++c)
+            {
+                hash = hash * 31u + static_cast<uint8_t>(*c);
+            }
+            return use[0] ? (hash % 4095u) + 1u : 0u;
         }
     };
 
@@ -308,59 +348,157 @@ public:
             const uint64_t key = static_cast<uint64_t>(shader->Revision()) << 32 | variant.Key();
             m_ShadersSeen.push_back(shader);
             auto [it, fresh] = m_Custom.try_emplace(key);
-            if (fresh)
+            const Program* made =
+                Make(it->second, fresh, true, key, shader, variant);  // id 0 when it failed: said once
+            if (!made)
             {
-                it->second = Link(shader, variant.cutout, &variant);  // id 0 when it failed: said once
-                WarmLater(shader, variant);
+                return m_NotYet;
             }
-            if (it->second.id)
+            if (made->id)
             {
-                return it->second;
+                return *made;
             }
         }
         auto [it, fresh] = m_BuiltinVariants.try_emplace(variant.Key());
-        if (fresh)
+        const Program* made = Make(it->second, fresh, false, variant.Key(), nullptr, variant);
+        if (!made)
         {
-            it->second = Link(nullptr, variant.cutout, &variant);
-            WarmLater(nullptr, variant);
+            return m_NotYet;
         }
-        return it->second.id ? it->second : (variant.cutout ? m_BuiltinCutout : m_Builtin);
+        return made->id ? *made : Fallback(variant.cutout);
     }
 
-    /// Makes one of the programs waiting to be made ahead of their use
-    /// (WarmLater), in a frame that made none for a mesh: called once a
-    /// frame, with the context current.
+    /// `slot`'s program, made first if it is `fresh`. Where the linker runs
+    /// it is linked there, ahead of those made for later: null until it is,
+    /// and the draw is left out for the frames it takes (a fifth of a second
+    /// and more on a small GPU), rather than the game stopping for it. While
+    /// the game starts those frames are not shown (SkippedThisFrame), so the
+    /// first frame's programs are all made side by side and nothing pops in.
+    /// Without the linker, made on the spot.
+    const Program* Make(Program& slot, bool fresh, bool custom, uint64_t key, const DekiRendering::ShaderAsset* shader,
+                        const Variant& variant)
+    {
+        const bool away = LinkerUp();
+        if (fresh)
+        {
+            if (away)
+            {
+                QueueLink(slot, custom, key, shader, variant, true);
+            }
+            else
+            {
+                slot = Link(shader, variant.cutout, &variant);
+            }
+            WarmLater(shader, variant);
+        }
+        if (slot.linking)
+        {
+            TakeLinked();
+            if (slot.linking)
+            {
+                Hurry(custom, key);
+                m_Skipped = m_Skipped || m_Starting;
+                return nullptr;
+            }
+        }
+        return &slot;
+    }
+
+    /// The program for every material, with or without the alpha test:
+    /// made the first time it is needed where Build did not make it.
+    const Program& Fallback(bool cutout)
+    {
+        Program& program = cutout ? m_BuiltinCutout : m_Builtin;
+        bool& tried = m_FallbackTried[cutout ? 1 : 0];
+        if (!program.id && !tried)
+        {
+            tried = true;
+            program = Link(nullptr, cutout, nullptr);
+        }
+        return program;
+    }
+
+    /// Whether a draw this frame waited for its program (Make), which the
+    /// frame then does not show; cleared by asking.
+    bool TakeSkipped()
+    {
+        const bool skipped = m_Skipped;
+        m_Skipped = false;
+        return skipped;
+    }
+
+    /// A frame that drew meshes ended: the start is over once one drew them
+    /// all.
+    void FrameDrawn(bool skipped)
+    {
+        if (!skipped)
+        {
+#ifdef DEKI_DEVELOPMENT
+            if (m_Starting && m_LinkerState > 0)
+            {
+                DEKI_LOG_INFO("deki-3d: the first whole frame at %.2f s, its programs linked on %d threads",
+                              static_cast<double>(Deki::Time::GetTimeUs()) / 1e6, m_LinkersRunning);
+            }
+#endif
+            m_Starting = false;
+        }
+    }
+
+    /// Makes the programs waiting to be made ahead of their use
+    /// (WarmLater): where the platform gives a context to compile in on
+    /// another thread, hands them all to it (QueueLink), and takes in what
+    /// it has linked; else makes one, in a frame that made none for a mesh,
+    /// as each takes a small GPU's driver a fifth of a second and more.
+    /// Called once a frame, with the context current.
     void WarmOne()
     {
+        TakeLinked();
         const bool busy = m_LinkedThisFrame;
         m_LinkedThisFrame = false;
-        for (size_t i = 0; !busy && i < m_Warm.size(); ++i)
+        const bool away = LinkerUp();
+        if (away && m_Starting)
+        {
+            // The first frame's programs first.
+            m_ShadersSeen.clear();
+            return;
+        }
+        for (size_t i = 0; (away || !busy) && i < m_Warm.size();)
         {
             const Warm warm = m_Warm[i];
             // Only a shader a mesh drew with this frame: it is still loaded.
             if (warm.shader &&
                 std::find(m_ShadersSeen.begin(), m_ShadersSeen.end(), warm.shader) == m_ShadersSeen.end())
             {
+                ++i;
                 continue;
             }
             m_Warm.erase(m_Warm.begin() + static_cast<std::ptrdiff_t>(i));
+            const uint64_t key = warm.shader ? static_cast<uint64_t>(warm.shader->Revision()) << 32 | warm.variant.Key()
+                                             : warm.variant.Key();
+            bool fresh = false;
+            Program* slot = nullptr;
             if (warm.shader)
             {
-                const uint64_t key = static_cast<uint64_t>(warm.shader->Revision()) << 32 | warm.variant.Key();
-                auto [it, fresh] = m_Custom.try_emplace(key);
-                if (fresh)
-                {
-                    it->second = Link(warm.shader, warm.variant.cutout, &warm.variant);
-                }
+                auto made = m_Custom.try_emplace(key);
+                fresh = made.second;
+                slot = &made.first->second;
             }
             else
             {
-                auto [it, fresh] = m_BuiltinVariants.try_emplace(warm.variant.Key());
-                if (fresh)
-                {
-                    it->second = Link(nullptr, warm.variant.cutout, &warm.variant);
-                }
+                auto made = m_BuiltinVariants.try_emplace(static_cast<uint32_t>(key));
+                fresh = made.second;
+                slot = &made.first->second;
             }
+            if (!fresh)
+            {
+                continue;
+            }
+            if (away)
+            {
+                QueueLink(*slot, warm.shader != nullptr, key, warm.shader, warm.variant, false);
+                continue;
+            }
+            *slot = Link(warm.shader, warm.variant.cutout, &warm.variant);
             break;
         }
         m_ShadersSeen.clear();
@@ -412,6 +550,9 @@ public:
         Point(kUV, 2, gl::FLOAT, false, l.stride, l.uvOffset, 0.0f, 0.0f, 0.0f, 1.0f);
         // 0xAABBGGRR, which is R, G, B, A in memory.
         Point(kColor, 4, gl::UNSIGNED_BYTE, true, l.stride, l.colorOffset, 1.0f, 1.0f, 1.0f, 1.0f);
+        Point(kData0, 4, gl::UNSIGNED_BYTE, true, l.stride, l.dataOffset, 0.0f, 0.0f, 0.0f, 0.0f);
+        Point(kData1, 4, gl::UNSIGNED_BYTE, true, l.stride, l.HasData() ? static_cast<int16_t>(l.dataOffset + 4) : -1,
+              0.0f, 0.0f, 0.0f, 0.0f);
     }
 
     /// Binds `tex`'s upload to texture unit `unit`: 0 a material's own, from
@@ -497,6 +638,10 @@ public:
     static constexpr int kLastFrameUnit = kCloudUnit + 1;
     /// The mirror image (uMirror): after the frame before.
     static constexpr int kMirrorUnit = kLastFrameUnit + 1;
+    /// The frame before's depth (uLastFrameDepth): after the mirror image.
+    static constexpr int kLastDepthUnit = kMirrorUnit + 1;
+    /// The reflection probe (uProbe): after the frame before's depth.
+    static constexpr int kProbeUnit = kLastDepthUnit + 1;
 
     /// Binds array texture `tex` (Texture3D::layers) to kArrayUnit, uploading
     /// it the first time; the active unit is 0 after. False when it cannot
@@ -640,11 +785,19 @@ private:
 
     bool Build()
     {
-        m_Builtin = Link(nullptr, false, nullptr);
-        m_BuiltinCutout = Link(nullptr, true, nullptr);
-        if (!m_Builtin.id || !m_BuiltinCutout.id)
+        // The programs for every material, which a variant that does not
+        // build falls back to: made now, which also tells whether this GPU
+        // builds programs at all. Not where the linker runs (a small GPU, on
+        // which the two took 0.8 s before the first frame could start):
+        // there only if one is needed (Fallback).
+        if (!LinkerUp())
         {
-            return false;
+            m_Builtin = Link(nullptr, false, nullptr);
+            m_BuiltinCutout = Link(nullptr, true, nullptr);
+            if (!m_Builtin.id || !m_BuiltinCutout.id)
+            {
+                return false;
+            }
         }
 
         m_GL.GenVertexArrays(1, &m_VertexArray);
@@ -659,10 +812,41 @@ private:
     }
 
     /// The built-in program for `shader` null, otherwise the shader's "mesh"
-    /// program, or with `cutout` its "mesh-cutout" one; made for `variant`,
-    /// or with null for every material. Id 0, with the reason logged, when
+    /// program, or with `cutout` its "mesh-cutout" one, or the one of the
+    /// variant's own use; made for `variant`, or with null for every material. Id 0, with the reason logged, when
     /// it does not build.
     Program Link(const DekiRendering::ShaderAsset* shader, bool cutout, const Variant* variant)
+    {
+        std::string vertex;
+        std::string fragment;
+        if (!ProgramTexts(shader, cutout, variant, vertex, fragment))
+        {
+            return {};
+        }
+        const char* what = shader ? "a mesh's shader" : "the built-in mesh shader";
+        // As the driver kept it the last time this text was linked, if it
+        // was: loading it takes a few milliseconds where compiling takes a
+        // small GPU a fifth of a second and more.
+        const uint64_t kept = KeptName(vertex, fragment);
+        GLuint id = LoadKept(kept);
+        if (!id)
+        {
+            std::string error;
+            id = BuildProgram(vertex, fragment, error);
+            if (!id)
+            {
+                DEKI_LOG_ERROR("deki-3d: %s does not build; drawing without it: %s", what, error.c_str());
+                return {};
+            }
+            Keep(kept, id);
+        }
+        return FinishProgram(id, vertex, fragment);
+    }
+
+    /// The texts of Link's program: false, with the reason logged, when the
+    /// shader has none for it.
+    bool ProgramTexts(const DekiRendering::ShaderAsset* shader, bool cutout, const Variant* variant,
+                      std::string& vertexOut, std::string& fragmentOut)
     {
         const bool es = m_Context->IsES();
         std::string vertex = es ? kBuiltinMeshVertexES : kBuiltinMeshVertexGL;
@@ -670,18 +854,25 @@ private:
                                       : (es ? kBuiltinMeshFragmentES : kBuiltinMeshFragmentGL);
         if (shader)
         {
-            const DekiRendering::ShaderProgramSource* source = shader->Program(cutout ? "mesh-cutout" : "mesh", es);
-            if (!source && cutout)
+            const bool ownUse = variant && variant->use[0];
+            const DekiRendering::ShaderProgramSource* source =
+                shader->Program(ownUse ? variant->use : (cutout ? "mesh-cutout" : "mesh"), es);
+            if (!source && cutout && !ownUse)
             {
                 // Compiled before there was a cutout version: its one program
                 // has the alpha test.
                 source = shader->Program("mesh", es);
             }
+            if (!source && ownUse)
+            {
+                DEKI_LOG_ERROR("deki-3d: a mesh's shader has no \"%s\" program; drawing without it", variant->use);
+                return false;
+            }
             if (!source)
             {
                 DEKI_LOG_ERROR("deki-3d: a mesh's shader has neither Shade() nor Displace(), so it is not a mesh "
                                "shader; drawing without it");
-                return {};
+                return false;
             }
             vertex = source->vertex;
             fragment = source->fragment;
@@ -693,6 +884,7 @@ private:
             {
                 FixUniform(*text, "uShading", variant->shading);
                 FixUniform(*text, "uHasNormals", variant->hasNormals ? 1 : 0);
+                FixUniform(*text, "uHasData", variant->hasData ? 1 : 0);
                 FixUniform(*text, "uTexMode", variant->texMode);
                 FixUniform(*text, "uShadowMaps", variant->shadowMaps);
                 FixUniform(*text, "uCloudShade", variant->cloudShade ? 1 : 0);
@@ -702,44 +894,56 @@ private:
                 FixUniform(*text, "uAffine", variant->affine ? 1 : 0);
                 FixUniform(*text, "uInMirror", variant->mirror ? 1 : 0);
                 FixUniform(*text, "uGraded", variant->graded ? 1 : 0);
+                FixUniform(*text, "uCasting", variant->casting ? 1 : 0);
                 // Not uTextures: with it written in, the Mali-G31's driver
                 // (r20p0) faults on the ground's program, reading address 0.
             }
         }
+        vertexOut = std::move(vertex);
+        fragmentOut = std::move(fragment);
+        return true;
+    }
 
-        const char* what = shader ? "a mesh's shader" : "the built-in mesh shader";
-        Program program;
-        // As the driver kept it the last time this text was linked, if it
-        // was: loading it takes a few milliseconds where compiling takes a
-        // small GPU a fifth of a second and more.
-        const uint64_t kept = KeptName(vertex, fragment);
-        program.id = LoadKept(kept);
-        if (!program.id)
+    /// Compiles and links the two texts in the context current on the
+    /// calling thread, the drawing one's or the linker's: the program, or 0
+    /// with what the driver said in `error`.
+    GLuint BuildProgram(const std::string& vertex, const std::string& fragment, std::string& error)
+    {
+        const GLuint vs = Compile(gl::VERTEX_SHADER, vertex, error);
+        const GLuint fs = vs ? Compile(gl::FRAGMENT_SHADER, fragment, error) : 0;
+        if (!vs || !fs)
         {
-            const GLuint vs = Compile(gl::VERTEX_SHADER, vertex, what);
-            const GLuint fs = vs ? Compile(gl::FRAGMENT_SHADER, fragment, what) : 0;
-            if (!vs || !fs)
-            {
-                m_GL.DeleteShader(vs);
-                return program;
-            }
-            program.id = m_GL.CreateProgram();
-            m_GL.AttachShader(program.id, vs);
-            m_GL.AttachShader(program.id, fs);
-            m_GL.LinkProgram(program.id);
             m_GL.DeleteShader(vs);
-            m_GL.DeleteShader(fs);
-            GLint linked = 0;
-            m_GL.GetProgramiv(program.id, gl::LINK_STATUS, &linked);
-            if (!linked)
-            {
-                ReportLog(program.id, false, what);
-                m_GL.DeleteProgram(program.id);
-                program.id = 0;
-                return program;
-            }
-            Keep(kept, program.id);
+            return 0;
         }
+        const GLuint id = m_GL.CreateProgram();
+        m_GL.AttachShader(id, vs);
+        m_GL.AttachShader(id, fs);
+        m_GL.LinkProgram(id);
+        m_GL.DeleteShader(vs);
+        m_GL.DeleteShader(fs);
+        GLint linked = 0;
+        m_GL.GetProgramiv(id, gl::LINK_STATUS, &linked);
+        if (!linked)
+        {
+            error = InfoLog(id, false);
+            m_GL.DeleteProgram(id);
+            return 0;
+        }
+        return id;
+    }
+
+    /// A linked program ready to draw with, on the drawing thread: where
+    /// its uniforms are, and its samplers each on its own unit.
+    Program FinishProgram(GLuint id, const std::string& vertex, const std::string& fragment)
+    {
+        // The program in use is put back: this may come between a frame's
+        // draws, which keep track of the one they use.
+        constexpr GLenum kCurrentProgram = 0x8B8D;
+        GLint inUse = 0;
+        m_GL.GetIntegerv(kCurrentProgram, &inUse);
+        Program program;
+        program.id = id;
         // The compiler keeps the uniforms in one struct, `u`, and names a
         // texture as the shader does (deki-editor's ShaderCompiler.h).
         auto at = [&](const char* name) { return m_GL.GetUniformLocation(program.id, name); };
@@ -751,6 +955,7 @@ private:
         program.u.lightCount = at("u.uLightCount");
         program.u.shading = at("u.uShading");
         program.u.hasNormals = at("u.uHasNormals");
+        program.u.hasData = at("u.uHasData");
         program.u.affine = at("u.uAffine");
         program.u.snap = at("u.uSnap");
         program.u.viewport = at("u.uViewport");
@@ -777,8 +982,10 @@ private:
         program.u.hazed = at("u.uHazed");
         program.u.cloudShade = at("u.uCloudShade");
         program.u.inMirror = at("u.uInMirror");
+        program.u.casting = at("u.uCasting");
         program.u.cloudThrough = at("u.uCloudThrough");
         program.u.waterLevel = at("u.uWaterLevel");
+        program.u.wind = at("u.uWind");
         program.u.graded = at("u.uGraded");
         program.u.grade = at("u.uGrade");
         program.u.gradeLift = at("u.uGradeLift");
@@ -793,6 +1000,11 @@ private:
         program.readsLastFrame = program.u.lastFrame >= 0;
         program.u.mirror = at("uMirror");
         program.readsMirror = program.u.mirror >= 0;
+        program.u.lastFrameDepth = at("uLastFrameDepth");
+        program.readsLastDepth = program.u.lastFrameDepth >= 0;
+        program.u.probe = at("uProbe");
+        program.u.probePlace = at("u.uProbePlace");
+        program.readsProbe = program.u.probe >= 0;
         // Each sampler on its own unit, from the start: a colour and a shadow
         // sampler on one unit is an error at the first draw.
         m_GL.UseProgram(program.id);
@@ -811,6 +1023,8 @@ private:
         m_GL.Uniform1i(program.u.cloudMap, kCloudUnit);
         m_GL.Uniform1i(program.u.lastFrame, kLastFrameUnit);
         m_GL.Uniform1i(program.u.mirror, kMirrorUnit);
+        m_GL.Uniform1i(program.u.lastFrameDepth, kLastDepthUnit);
+        m_GL.Uniform1i(program.u.probe, kProbeUnit);
         // An array is a struct of its own, its elements in `data`.
         char name[48];
         for (int l = 0; l < RasterConfig::kMaxLights; ++l)
@@ -824,15 +1038,11 @@ private:
             std::snprintf(name, sizeof(name), "u.uLightCone.data[%d]", l);
             program.u.lightCone[l] = at(name);
         }
-        for (int p = 0; p < 9; ++p)
-        {
-            std::snprintf(name, sizeof(name), "u.uPicture.data[%d]", p);
-            program.u.picture[p] = at(name);
-        }
         // The compiler writes a read of a member as "u.uTime"; the struct's
         // declaration names it without the "u.".
         program.readsTime =
             vertex.find("u.uTime") != std::string::npos || fragment.find("u.uTime") != std::string::npos;
+        m_GL.UseProgram(static_cast<GLuint>(inUse));
         return program;
     }
 
@@ -957,7 +1167,7 @@ private:
         files->CloseFile(file);
     }
 
-    GLuint Compile(GLenum type, const std::string& source, const char* what)
+    GLuint Compile(GLenum type, const std::string& source, std::string& error)
     {
         const GLuint shader = m_GL.CreateShader(type);
         const GLchar* sources[] = { source.c_str() };
@@ -967,21 +1177,268 @@ private:
         m_GL.GetShaderiv(shader, gl::COMPILE_STATUS, &ok);
         if (!ok)
         {
-            ReportLog(shader, true, what);
+            error = InfoLog(shader, true);
             m_GL.DeleteShader(shader);
             return 0;
         }
         return shader;
     }
 
-    void ReportLog(GLuint object, bool shader, const char* what)
+    std::string InfoLog(GLuint object, bool shader)
     {
         GLint length = 0;
         (shader ? m_GL.GetShaderiv : m_GL.GetProgramiv)(object, gl::INFO_LOG_LENGTH, &length);
         std::string log(static_cast<size_t>(std::max(length, 1)), '\0');
         (shader ? m_GL.GetShaderInfoLog : m_GL.GetProgramInfoLog)(object, length, nullptr, log.data());
-        DEKI_LOG_ERROR("deki-3d: %s does not build; drawing without it: %s", what, log.c_str());
+        return log;
     }
+
+    // ------------------------------------------------------------------
+    // The linker: a thread of its own, with a context sharing this one
+    // (GLContext::StartWorker), where the platform gives one. Programs made
+    // ahead of their use are compiled and linked there, so the frames go on
+    // while a small GPU's driver takes a fifth of a second and more on each:
+    // made on the drawing thread one a frame, the dozens a scene needs for
+    // the weathers to come held the RG40XX H to 3 frames a second for the
+    // first seconds of a game.
+    // ------------------------------------------------------------------
+
+    struct LinkJob
+    {
+        bool custom = false;  // m_Custom's, else m_BuiltinVariants'
+        uint64_t key = 0;
+        std::string vertex;
+        std::string fragment;
+        const char* what = "";
+    };
+    struct LinkDone
+    {
+        bool custom = false;
+        uint64_t key = 0;
+        std::string vertex;
+        std::string fragment;
+        const char* what = "";
+        GLuint id = 0;  // 0 when it did not build, said in `error`
+        std::string error;
+    };
+
+    /// Whether the linker runs: started the first time it is asked for,
+    /// where the platform offers a context for it. A thread for each core
+    /// but the drawing one's, up to three: a driver compiles on the thread
+    /// that asks, so the first frame's programs are made side by side.
+    bool LinkerUp()
+    {
+        if (m_LinkerState == 0)
+        {
+            m_LinkerState = -1;
+            if (m_Context->OffersWorkers() && m_GL.Finish)
+            {
+                const unsigned cores = std::thread::hardware_concurrency();
+                const int threads = static_cast<int>(std::min(std::max(cores, 2u) - 1u, 3u));
+                std::unique_lock<std::mutex> lock(m_LinkLock);
+                m_LinkersStarting = threads;
+                for (int t = 0; t < threads; ++t)
+                {
+                    m_Linkers.emplace_back([this] { LinkerLoop(); });
+                }
+                m_LinkWake.wait(lock, [this] { return m_LinkersStarting == 0; });
+                m_LinkerState = m_LinkersRunning > 0 ? 1 : -1;
+                if (m_LinkersRunning == 0)
+                {
+                    lock.unlock();
+                    for (std::thread& linker : m_Linkers)
+                    {
+                        linker.join();
+                    }
+                    m_Linkers.clear();
+                }
+            }
+        }
+        return m_LinkerState > 0;
+    }
+
+    void LinkerLoop()
+    {
+        void* worker = m_Context->StartWorker();
+        {
+            std::lock_guard<std::mutex> lock(m_LinkLock);
+            m_LinkersRunning += worker ? 1 : 0;
+            --m_LinkersStarting;
+        }
+        m_LinkWake.notify_all();
+        if (!worker)
+        {
+            return;
+        }
+        for (;;)
+        {
+            LinkJob job;
+            {
+                std::unique_lock<std::mutex> lock(m_LinkLock);
+                m_LinkWake.wait(lock, [this] { return m_LinkerStop || !m_LinkJobs.empty(); });
+                if (m_LinkerStop)
+                {
+                    break;
+                }
+                job = std::move(m_LinkJobs.front());
+                m_LinkJobs.pop_front();
+            }
+            LinkDone done;
+            done.custom = job.custom;
+            done.key = job.key;
+            done.what = job.what;
+            done.id = BuildProgram(job.vertex, job.fragment, done.error);
+            // Finished here, it is whole in the drawing context once bound there.
+            m_GL.Finish();
+            done.vertex = std::move(job.vertex);
+            done.fragment = std::move(job.fragment);
+            {
+                std::lock_guard<std::mutex> lock(m_LinkLock);
+                m_LinkDone.push_back(std::move(done));
+            }
+            m_LinkWake.notify_all();
+        }
+        m_Context->EndWorker(worker);
+    }
+
+    /// Stops the linker; what it linked and was not taken is deleted, with
+    /// the context current (`current`).
+    void StopLinker(bool current)
+    {
+        if (m_LinkerState <= 0)
+        {
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(m_LinkLock);
+            m_LinkerStop = true;
+        }
+        m_LinkWake.notify_all();
+        for (std::thread& linker : m_Linkers)
+        {
+            linker.join();
+        }
+        m_Linkers.clear();
+        m_LinkerState = -1;
+        for (const LinkDone& done : m_LinkDone)
+        {
+            if (current)
+            {
+                m_GL.DeleteProgram(done.id);
+            }
+        }
+        m_LinkDone.clear();
+    }
+
+    /// Hands `slot`'s program to the linker: as the driver kept it, at
+    /// once, if it did; else linking until TakeLinked takes it in.
+    void QueueLink(Program& slot, bool custom, uint64_t key, const DekiRendering::ShaderAsset* shader,
+                   const Variant& variant, bool now)
+    {
+        LinkJob job;
+        if (!ProgramTexts(shader, variant.cutout, &variant, job.vertex, job.fragment))
+        {
+            slot = Program{};
+            return;
+        }
+        if (const GLuint id = LoadKept(KeptName(job.vertex, job.fragment)))
+        {
+            slot = FinishProgram(id, job.vertex, job.fragment);
+            return;
+        }
+        job.custom = custom;
+        job.key = key;
+        job.what = shader ? "a mesh's shader" : "the built-in mesh shader";
+        slot = Program{};
+        slot.linking = true;
+        {
+            // One a frame waits for goes ahead of those made for later.
+            std::lock_guard<std::mutex> lock(m_LinkLock);
+            if (now)
+            {
+                m_LinkJobs.push_front(std::move(job));
+            }
+            else
+            {
+                m_LinkJobs.push_back(std::move(job));
+            }
+        }
+        m_LinkWake.notify_all();
+    }
+
+    /// Takes in what the linker has linked: kept for the next run, and
+    /// ready to draw with. On the drawing thread, with its context current.
+    void TakeLinked()
+    {
+        std::vector<LinkDone> taken;
+        {
+            std::lock_guard<std::mutex> lock(m_LinkLock);
+            taken.swap(m_LinkDone);
+        }
+        for (LinkDone& done : taken)
+        {
+            Program* slot = nullptr;
+            if (done.custom)
+            {
+                auto it = m_Custom.find(done.key);
+                slot = it != m_Custom.end() ? &it->second : nullptr;
+            }
+            else
+            {
+                auto it = m_BuiltinVariants.find(static_cast<uint32_t>(done.key));
+                slot = it != m_BuiltinVariants.end() ? &it->second : nullptr;
+            }
+            if (!slot || !slot->linking)
+            {
+                m_GL.DeleteProgram(done.id);
+                continue;
+            }
+            if (!done.id)
+            {
+                DEKI_LOG_ERROR("deki-3d: %s does not build; drawing without it: %s", done.what, done.error.c_str());
+                *slot = Program{};
+                continue;
+            }
+            Keep(KeptName(done.vertex, done.fragment), done.id);
+            *slot = FinishProgram(done.id, done.vertex, done.fragment);
+        }
+    }
+
+    /// A program a frame needs now that the linker has queued for later:
+    /// moved ahead of the rest.
+    void Hurry(bool custom, uint64_t key)
+    {
+        std::lock_guard<std::mutex> lock(m_LinkLock);
+        for (auto it = m_LinkJobs.begin(); it != m_LinkJobs.end(); ++it)
+        {
+            if (it->custom == custom && it->key == key)
+            {
+                if (it != m_LinkJobs.begin())
+                {
+                    LinkJob job = std::move(*it);
+                    m_LinkJobs.erase(it);
+                    m_LinkJobs.push_front(std::move(job));
+                }
+                return;
+            }
+        }
+    }
+
+    std::vector<std::thread> m_Linkers;
+    std::mutex m_LinkLock;
+    std::condition_variable m_LinkWake;
+    std::deque<LinkJob> m_LinkJobs;
+    std::vector<LinkDone> m_LinkDone;
+    int m_LinkerState = 0;  // 0 not asked for yet, 1 running, -1 none
+    int m_LinkersStarting = 0;
+    int m_LinkersRunning = 0;
+    bool m_LinkerStop = false;
+    // Until a frame has drawn every mesh it asked for: the game is starting,
+    // and programs a frame needs go to the linker (Make).
+    bool m_Starting = true;
+    bool m_Skipped = false;
+    Program m_NotYet;  // id 0: what Make has not made yet
+    bool m_FallbackTried[2] = { false, false };
 
     /// Points `index` at a vertex attribute, or holds it at a constant when
     /// the layout has none.
@@ -1108,6 +1565,15 @@ GLMesh3DBackend::~GLMesh3DBackend()
     {
         ReleaseTargets();
         ReleaseShadowMaps();
+        ReleaseTimingTarget();
+        // The probe is not the frame's size: it goes only with the backend.
+        const GL& gl = m_Device.gl();
+        if (m_ProbeFramebuffer)
+        {
+            gl.DeleteFramebuffers(1, &m_ProbeFramebuffer);
+            gl.DeleteTextures(1, &m_ProbeTexture);
+            gl.DeleteRenderbuffers(1, &m_ProbeDepth);
+        }
     }
 }
 
@@ -1281,30 +1747,41 @@ void GLMesh3DBackend::DrawShadowCaster(int slot, const Mesh3D& mesh, const Mater
         variant.cutout = material.alphaTest;
         variant.shading = static_cast<uint8_t>(ShadingModel::Unlit);
         variant.hasNormals = mesh.layout.HasNormals();
-        variant.texMode = material.alphaTest ? static_cast<uint8_t>(std::min(TexModeOf(material), 2)) : 0;
+        variant.hasData = mesh.layout.HasData();
+        variant.texMode = material.alphaTest ? static_cast<uint8_t>(TexModeOf(material)) : 0;
+        variant.casting = true;
+        variant.SetUse(material.shader ? material.shaderUse : nullptr);
         const GLDevice::Program& program = m_Device.ProgramFor(material.shader, variant);
         const GLDevice::Uniforms& u = program.u;
-        if (program.readsTime)
+        if (program.readsTime || !program.id)
         {
-            // Its shader moves the caster with the time: drawn again each frame.
+            // Its shader moves the caster with the time, or its program is
+            // not made yet: drawn again each frame.
             m_ShadowKey[slot] = 0;
+        }
+        if (!program.id)
+        {
+            continue;
         }
         gl.UseProgram(program.id);
         gl.UniformMatrix4fv(u.mvp, 1, gl::kTrue, &mvp.m[0][0]);
         gl.UniformMatrix4fv(u.model, 1, gl::kTrue, &model.m[0][0]);
         gl.UniformMatrix4fv(u.normalMatrix, 1, gl::kTrue, &model.m[0][0]);
         gl.Uniform1i(u.hasNormals, mesh.layout.HasNormals() ? 1 : 0);
+        gl.Uniform1i(u.hasData, mesh.layout.HasData() ? 1 : 0);
         gl.Uniform1i(u.shading, static_cast<GLint>(ShadingModel::Unlit));
         gl.Uniform1i(u.lightCount, 0);
         gl.Uniform1i(u.affine, 0);
         gl.Uniform1i(u.snap, 0);
         gl.Uniform2f(u.viewport, static_cast<float>(size), static_cast<float>(size));
         gl.Uniform1f(u.time, m_Time);
+        gl.Uniform4f(u.wind, m_Config.wind.towardX, m_Config.wind.towardZ, m_Config.wind.movedX, m_Config.wind.movedZ);
         gl.Uniform1i(u.texture, 0);
         gl.Uniform3f(u.params, material.shaderParams.x, material.shaderParams.y, material.shaderParams.z);
         gl.Uniform1i(u.alphaTest, material.alphaTest ? 1 : 0);
         gl.Uniform1f(u.opacity, 1.0f);
         gl.Uniform1i(u.hazed, 0);  // a shadow is depth alone
+        gl.Uniform1i(u.casting, 1);
         const Texture3D* tex = material.texture;
         if (tex && tex->Valid() && material.alphaTest)
         {
@@ -1356,6 +1833,14 @@ void GLMesh3DBackend::ReleaseTargets()
     }
     m_MirrorFramebuffer = m_MirrorTexture = m_MirrorDepth = 0;
     m_MirrorWidth = m_MirrorHeight = 0;
+    if (m_LastDepthFramebuffer)
+    {
+        gl.DeleteFramebuffers(1, &m_LastDepthFramebuffer);
+        gl.DeleteTextures(1, &m_LastDepthTexture);
+    }
+    m_LastDepthFramebuffer = m_LastDepthTexture = 0;
+    m_LastDepthWidth = m_LastDepthHeight = 0;
+    m_LastDepthKept = false;
 }
 
 bool GLMesh3DBackend::EnsureMirror(int32_t width, int32_t height)
@@ -1440,6 +1925,106 @@ void GLMesh3DBackend::BeginMirror(const Deki::Vector3& eye)
     m_Mirror = true;
 }
 
+bool GLMesh3DBackend::EnsureProbe()
+{
+    if (m_ProbeFramebuffer)
+    {
+        return true;
+    }
+    const GL& gl = m_Device.gl();
+    const int32_t width = kProbeFace * 3;
+    const int32_t height = kProbeFace * 2;
+    gl.GenFramebuffers(1, &m_ProbeFramebuffer);
+    gl.GenTextures(1, &m_ProbeTexture);
+    gl.GenRenderbuffers(1, &m_ProbeDepth);
+    gl.BindTexture(gl::TEXTURE_2D, m_ProbeTexture);
+    gl.TexImage2D(gl::TEXTURE_2D, 0, static_cast<GLint>(gl::RGBA8), width, height, 0, gl::RGBA, gl::UNSIGNED_BYTE,
+                  nullptr);
+    gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, static_cast<GLint>(gl::LINEAR));
+    gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, static_cast<GLint>(gl::LINEAR));
+    gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, static_cast<GLint>(gl::CLAMP_TO_EDGE));
+    gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, static_cast<GLint>(gl::CLAMP_TO_EDGE));
+    gl.BindRenderbuffer(gl::RENDERBUFFER, m_ProbeDepth);
+    gl.RenderbufferStorage(gl::RENDERBUFFER, gl::DEPTH_COMPONENT24, width, height);
+    gl.BindFramebuffer(gl::FRAMEBUFFER, m_ProbeFramebuffer);
+    gl.FramebufferTexture2D(gl::FRAMEBUFFER, gl::COLOR_ATTACHMENT0, gl::TEXTURE_2D, m_ProbeTexture, 0);
+    gl.FramebufferRenderbuffer(gl::FRAMEBUFFER, gl::DEPTH_ATTACHMENT, gl::RENDERBUFFER, m_ProbeDepth);
+    if (gl.CheckFramebufferStatus(gl::FRAMEBUFFER) != gl::FRAMEBUFFER_COMPLETE)
+    {
+        gl.DeleteFramebuffers(1, &m_ProbeFramebuffer);
+        gl.DeleteTextures(1, &m_ProbeTexture);
+        gl.DeleteRenderbuffers(1, &m_ProbeDepth);
+        m_ProbeFramebuffer = m_ProbeTexture = m_ProbeDepth = 0;
+        return false;
+    }
+    return true;
+}
+
+void GLMesh3DBackend::BeginProbeFace(int face, const Deki::Vector3& eye)
+{
+    m_Mirror = false;
+    m_InProbe = false;
+    if (!m_Ready || face < 0 || face >= kProbeFaces || !m_Device.MakeCurrent())
+    {
+        return;
+    }
+    const GL& gl = m_Device.gl();
+    BindShadowMaps();
+    if (!EnsureProbe())
+    {
+        return;
+    }
+    Stage("3D probe");
+    gl.BindFramebuffer(gl::FRAMEBUFFER, m_ProbeFramebuffer);
+    // Its place among the faces: three across, two up.
+    const int32_t x = (face % 3) * kProbeFace;
+    const int32_t y = (face / 3) * kProbeFace;
+    gl.Viewport(x, y, kProbeFace, kProbeFace);
+    gl.Scissor(x, y, kProbeFace, kProbeFace);
+    gl.Enable(gl::SCISSOR_TEST);
+    const Deki::Vector3& far = m_Config.haze.color;
+    gl.ClearColor(far.x, far.y, far.z, 1.0f);
+    gl.SetClearDepth(1.0f);
+    gl.DepthMask(gl::kTrue);
+    gl.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+    gl.Disable(gl::BLEND);
+    gl.Disable(gl::DITHER);
+    gl.FrontFace(gl::CCW);
+    gl.CullFace(gl::BACK);
+    if (m_Config.depthTest)
+    {
+        gl.Enable(gl::DEPTH_TEST);
+        gl.DepthFunc(gl::LESS);
+    }
+    else
+    {
+        gl.Disable(gl::DEPTH_TEST);
+    }
+    m_Device.Use();
+    Prepare();
+    m_FrameEye = m_Config.eye;
+    m_Config.eye = eye;
+    m_Program = nullptr;
+    // Drawn as the mirror image is: not the frame, its cheaper shapes.
+    m_Mirror = true;
+    m_InProbe = true;
+}
+
+void GLMesh3DBackend::EndProbeFace()
+{
+    if (!m_InProbe)
+    {
+        return;
+    }
+    m_InProbe = false;
+    m_Mirror = false;
+    m_Config.eye = m_FrameEye;
+    m_Device.gl().Disable(gl::SCISSOR_TEST);
+    Stage(nullptr);
+    m_Program = nullptr;
+    m_Device.CheckErrors("drawing the reflection probe");
+}
+
 void GLMesh3DBackend::EndMirror()
 {
     if (!m_Mirror)
@@ -1475,6 +2060,52 @@ void GLMesh3DBackend::Prepare()
     m_Time = std::chrono::duration<float>(std::chrono::steady_clock::now() - s_Start).count();
 }
 
+bool GLMesh3DBackend::EnsureLastDepth()
+{
+    if (m_LastDepthFramebuffer && m_Width == m_LastDepthWidth && m_Height == m_LastDepthHeight)
+    {
+        return true;
+    }
+    const GL& gl = m_Device.gl();
+    constexpr GLenum kDrawFramebufferBinding = 0x8CA6;
+    GLint drawn = 0;
+    gl.GetIntegerv(kDrawFramebufferBinding, &drawn);
+    if (!m_LastDepthFramebuffer)
+    {
+        gl.GenFramebuffers(1, &m_LastDepthFramebuffer);
+        gl.GenTextures(1, &m_LastDepthTexture);
+    }
+    // The frame's depth format (both its own and the presenter's), so it
+    // copies; read as it is, unfiltered.
+    gl.BindTexture(gl::TEXTURE_2D, m_LastDepthTexture);
+    gl.TexImage2D(gl::TEXTURE_2D, 0, static_cast<GLint>(gl::DEPTH_COMPONENT24), m_Width, m_Height, 0,
+                  gl::DEPTH_COMPONENT, gl::UNSIGNED_INT, nullptr);
+    gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, static_cast<GLint>(gl::NEAREST));
+    gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, static_cast<GLint>(gl::NEAREST));
+    gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, static_cast<GLint>(gl::CLAMP_TO_EDGE));
+    gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, static_cast<GLint>(gl::CLAMP_TO_EDGE));
+    gl.BindFramebuffer(gl::FRAMEBUFFER, m_LastDepthFramebuffer);
+    gl.FramebufferTexture2D(gl::FRAMEBUFFER, gl::DEPTH_ATTACHMENT, gl::TEXTURE_2D, m_LastDepthTexture, 0);
+    const bool complete = gl.CheckFramebufferStatus(gl::FRAMEBUFFER) == gl::FRAMEBUFFER_COMPLETE;
+    gl.BindFramebuffer(gl::FRAMEBUFFER, static_cast<GLuint>(drawn));
+    if (!complete)
+    {
+        static bool s_Told = false;
+        if (!s_Told)
+        {
+            s_Told = true;
+            DEKI_LOG_WARNING("deki-3d: no depth picture of the frame here; what reads it sees nothing in front");
+        }
+        gl.DeleteFramebuffers(1, &m_LastDepthFramebuffer);
+        gl.DeleteTextures(1, &m_LastDepthTexture);
+        m_LastDepthFramebuffer = m_LastDepthTexture = 0;
+        return false;
+    }
+    m_LastDepthWidth = m_Width;
+    m_LastDepthHeight = m_Height;
+    return true;
+}
+
 void GLMesh3DBackend::KeepLastFrame()
 {
     const GL& gl = m_Device.gl();
@@ -1504,21 +2135,30 @@ void GLMesh3DBackend::KeepLastFrame()
         m_LastFrameWidth = width;
         m_LastFrameHeight = height;
     }
+    // Its depth too, at the frame's own size (depth copies only whole), for a
+    // program that reads it: what was drawn how far off.
+    const bool depth = m_WantLastDepth && EnsureLastDepth();
     if (m_Presenter)
     {
         // The presenter's frame: copied when it is shown, whole, which costs
         // a tiled GPU far less than a copy now. What is drawn over the
         // meshes after this is in it too.
         gl.BindFramebuffer(gl::FRAMEBUFFER, static_cast<GLuint>(drawn));
-        m_Presenter->KeepFrameWhenShown(m_LastFrameFramebuffer, width, height);
+        m_Presenter->KeepFrameWhenShown(m_LastFrameFramebuffer, width, height, depth ? m_LastDepthFramebuffer : 0);
     }
     else
     {
         gl.BindFramebuffer(gl::READ_FRAMEBUFFER, static_cast<GLuint>(drawn));
         gl.BindFramebuffer(gl::DRAW_FRAMEBUFFER, m_LastFrameFramebuffer);
         gl.BlitFramebuffer(0, 0, m_Width, m_Height, 0, 0, width, height, gl::COLOR_BUFFER_BIT, gl::LINEAR);
+        if (depth)
+        {
+            gl.BindFramebuffer(gl::DRAW_FRAMEBUFFER, m_LastDepthFramebuffer);
+            gl.BlitFramebuffer(0, 0, m_Width, m_Height, 0, 0, m_Width, m_Height, gl::DEPTH_BUFFER_BIT, gl::NEAREST);
+        }
         gl.BindFramebuffer(gl::FRAMEBUFFER, static_cast<GLuint>(drawn));
     }
+    m_LastDepthKept = depth;
     m_LastFrameAt = m_Config.toClip;
     m_LastFrameKept = true;
     m_Device.CheckErrors("keeping the last frame");
@@ -1566,6 +2206,7 @@ void GLMesh3DBackend::BeginFrame(uint8_t* buffer, int32_t width, int32_t height,
     m_Prepared = false;
     m_Mirror = false;
     m_WantLastFrame = false;
+    m_WantLastDepth = false;
     for (bool& cleared : m_ShadowCleared)
     {
         cleared = false;
@@ -1574,14 +2215,48 @@ void GLMesh3DBackend::BeginFrame(uint8_t* buffer, int32_t width, int32_t height,
     m_MaxX = m_MaxY = -1;
     m_Ready = buffer && width > 0 && height > 0;
 
+    // A frame timed draw by draw: when asked, and on a device being
+    // profiled, once by itself when the game has settled: after a run of
+    // frames that each came soon after the one before.
+    constexpr uint32_t kSettledFrames = 120;
+    constexpr auto kSoonAfter = std::chrono::milliseconds(150);
+    if (m_Ready && !m_AutoTimed && DekiRendering::RenderProfiler::IsEnabled())
+    {
+        const auto now = std::chrono::steady_clock::now();
+        m_SettledFrames = now - m_LastBegun < kSoonAfter ? m_SettledFrames + 1 : 0;
+        m_LastBegun = now;
+        if (m_SettledFrames >= kSettledFrames)
+        {
+            m_AutoTimed = true;
+            m_AutoTiming = true;
+            RequestDrawTimes();
+        }
+    }
+    m_TimeDraws = m_Ready && TakeDrawTimesRequest();
+    if (m_TimeDraws)
+    {
+        m_DrawTimes = DrawTimes{};
+        m_DrawTimes.width = width;
+        m_DrawTimes.height = height;
+        m_DrawName.clear();
+    }
+
     // Into the presenter's frame when it is in this context and can take the
     // buffer as layers; read back otherwise (the editor, a display that does
     // not present through GL, a scene that keeps its frame).
-    GLPresenter* presenter = config.composeOnGpu ? GLPresenter::Active() : nullptr;
+    // Not while the Frame Debugger takes the frame apart: it reads each
+    // mesh's picture back, as on a display that does not present on the GPU.
+    GLPresenter* presenter =
+        config.composeOnGpu && !DekiRendering::FrameDebug::Capturing() ? GLPresenter::Active() : nullptr;
     m_Presenter =
         presenter && &presenter->Context() == m_Device.Context() && presenter->TakesLayers(width, height, format)
             ? presenter
             : nullptr;
+    if (m_Presenter)
+    {
+        // From its next frame: this one may have begun already.
+        m_Presenter->SetSamples(config.samples);
+    }
     // Which way the meshes reach the screen, said once and again whenever it
     // changes, since the two differ so much in cost.
     const int mode = m_Presenter ? 1 : 2;
@@ -1755,6 +2430,7 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
     m_NormalMatrix = &normalMatrix;
     m_Model = &model;
     m_HasNormals = mesh.layout.HasNormals();
+    m_HasData = mesh.layout.HasData();
     m_MeshUniformsOn = nullptr;
 
     for (uint16_t s = 0; s < mesh.submeshCount; ++s)
@@ -1774,6 +2450,7 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
         variant.cutout = material.alphaTest;
         variant.shading = static_cast<uint8_t>(material.shading);
         variant.hasNormals = m_HasNormals;
+        variant.hasData = m_HasData;
         variant.texMode = static_cast<uint8_t>(TexModeOf(material));
         variant.laidOver = material.opacity < 1.0f;
         // Only a shader of the material's own reads it.
@@ -1789,7 +2466,12 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
         variant.mirror = m_Mirror;
         // Not in the mirror image: what reads it is graded, and that once.
         variant.graded = !m_Mirror && !m_Config.grade.Neutral();
+        variant.SetUse(material.shader ? material.shaderUse : nullptr);
         const GLDevice::Program& program = m_Device.ProgramFor(material.shader, variant);
+        if (!program.id)
+        {
+            continue;  // not made yet, while the game starts: the frame is not shown
+        }
         const GLDevice::Uniforms& u = program.u;
         if (m_Program != &program)
         {
@@ -1838,6 +2520,14 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
                 gl.BindTexture(gl::TEXTURE_2D, m_LastFrameTexture);
                 gl.ActiveTexture(gl::TEXTURE0);
             }
+            if (program.readsLastDepth)
+            {
+                // Kept with the frame (KeepLastFrame), from the next one on.
+                m_WantLastDepth = true;
+                gl.ActiveTexture(gl::TEXTURE0 + static_cast<GLenum>(GLDevice::kLastDepthUnit));
+                gl.BindTexture(gl::TEXTURE_2D, m_LastDepthKept ? m_LastDepthTexture : 0);
+                gl.ActiveTexture(gl::TEXTURE0);
+            }
             if (program.readsMirror)
             {
                 // Not while it is drawn into: a mesh that mirrors is not in its own image.
@@ -1848,11 +2538,23 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
             // Written into a variant's text; set for a program made without one.
             gl.Uniform1i(u.cloudShade, variant.cloudShade ? 1 : 0);
             gl.Uniform1i(u.inMirror, variant.mirror ? 1 : 0);
+            gl.Uniform1i(u.casting, 0);
             // Under the clouds all alike, where the map is not read.
             const bool clouded = clouds.map && clouds.map->Valid() && clouds.perMetre > 0.0f;
             gl.Uniform1f(u.cloudThrough,
                          clouded && !variant.cloudShade ? std::min(std::max(clouds.through, 0.0f), 1.0f) : 1.0f);
             gl.Uniform1f(u.waterLevel, m_Config.waterLevel);
+            const Wind3D& wind = m_Config.wind;
+            gl.Uniform4f(u.wind, wind.towardX, wind.towardZ, wind.movedX, wind.movedZ);
+            if (program.readsProbe)
+            {
+                // Not while a face of it is drawn: what reads it is not in it.
+                const bool ready = m_ProbeReady && !m_InProbe && m_ProbeTexture;
+                gl.Uniform4f(u.probePlace, m_ProbePlace.x, m_ProbePlace.y, m_ProbePlace.z, ready ? 1.0f : 0.0f);
+                gl.ActiveTexture(gl::TEXTURE0 + static_cast<GLenum>(GLDevice::kProbeUnit));
+                gl.BindTexture(gl::TEXTURE_2D, ready ? m_ProbeTexture : 0);
+                gl.ActiveTexture(gl::TEXTURE0);
+            }
             gl.Uniform1i(u.graded, variant.graded ? 1 : 0);
             {
                 // (grey + (colour - grey) * saturation - 0.5) * contrast + 0.5, the
@@ -1904,6 +2606,7 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
             gl.UniformMatrix4fv(u.normalMatrix, 1, gl::kTrue, &m_NormalMatrix->m[0][0]);
             gl.UniformMatrix4fv(u.model, 1, gl::kTrue, &m_Model->m[0][0]);
             gl.Uniform1i(u.hasNormals, m_HasNormals ? 1 : 0);
+            gl.Uniform1i(u.hasData, m_HasData ? 1 : 0);
             m_MeshUniformsOn = &program;
         }
 
@@ -1935,22 +2638,7 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
         {
             m_Device.BindTexture(*tex);
             const bool coverageOnly = !tex->palette && tex->format == TexelFormat::ALPHA8;
-            // An impostor's card: its pictures blended, and lit from the surface image beside them.
-            int colour = 1;
-            if (material.pictures && tex->surface != SurfaceLayer::None)
-            {
-                colour = tex->surface == SurfaceLayer::Right ? 3 : 4;
-                for (int p = 0; p < 3; ++p)
-                {
-                    const PictureBlend::Picture& picture = material.pictures->picture[p];
-                    gl.Uniform4f(u.picture[p * 3], picture.corner[0], picture.corner[1], picture.moves[0],
-                                 picture.moves[1]);
-                    gl.Uniform4f(u.picture[p * 3 + 1], picture.lies[0], picture.lies[1], picture.lies[2],
-                                 picture.lies[3]);
-                    gl.Uniform4f(u.picture[p * 3 + 2], picture.share, material.pictures->frames, 0.0f, 0.0f);
-                }
-            }
-            gl.Uniform1i(u.texMode, coverageOnly ? 2 : colour);
+            gl.Uniform1i(u.texMode, coverageOnly ? 2 : 1);
         }
         else
         {
@@ -1982,8 +2670,14 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
         }
 
         const GLsizei count = static_cast<GLsizei>(sub.indexCount - sub.indexCount % 3);
-        gl.DrawElements(gl::TRIANGLES, count, mesh.indexBytes == 4 ? gl::UNSIGNED_INT : gl::UNSIGNED_SHORT,
-                        reinterpret_cast<const void*>(static_cast<uintptr_t>(sub.firstIndex) * mesh.indexBytes));
+        const GLenum indexType = mesh.indexBytes == 4 ? gl::UNSIGNED_INT : gl::UNSIGNED_SHORT;
+        const void* offset = reinterpret_cast<const void*>(static_cast<uintptr_t>(sub.firstIndex) * mesh.indexBytes);
+        gl.DrawElements(gl::TRIANGLES, count, indexType, offset);
+        if (m_TimeDraws)
+        {
+            const bool writesDepth = m_Config.depthWrite && (!laidOver || material.hides);
+            TimeDraw(count, indexType, offset, s, writesDepth, material.shader != nullptr);
+        }
         ++(m_Mirror ? m_Stats.mirrorDraws : m_Stats.draws);
         (m_Mirror ? m_Stats.mirrorTriangles : m_Stats.triangles) += static_cast<uint32_t>(count / 3);
     }
@@ -2052,10 +2746,152 @@ bool GLMesh3DBackend::ReadTarget(std::vector<uint8_t>& rgba, int32_t& width, int
     return true;
 }
 
+bool GLMesh3DBackend::EnsureTimingTarget(int32_t width, int32_t height)
+{
+    if (m_TimingFramebuffer && width == m_TimingWidth && height == m_TimingHeight)
+    {
+        return true;
+    }
+    ReleaseTimingTarget();
+    const GL& gl = m_Device.gl();
+    gl.GenFramebuffers(1, &m_TimingFramebuffer);
+    gl.GenRenderbuffers(1, &m_TimingColor);
+    gl.GenRenderbuffers(1, &m_TimingDepth);
+    gl.BindRenderbuffer(gl::RENDERBUFFER, m_TimingColor);
+    gl.RenderbufferStorage(gl::RENDERBUFFER, gl::RGBA8, width, height);
+    gl.BindRenderbuffer(gl::RENDERBUFFER, m_TimingDepth);
+    gl.RenderbufferStorage(gl::RENDERBUFFER, gl::DEPTH_COMPONENT24, width, height);
+    gl.BindFramebuffer(gl::FRAMEBUFFER, m_TimingFramebuffer);
+    gl.FramebufferRenderbuffer(gl::FRAMEBUFFER, gl::COLOR_ATTACHMENT0, gl::RENDERBUFFER, m_TimingColor);
+    gl.FramebufferRenderbuffer(gl::FRAMEBUFFER, gl::DEPTH_ATTACHMENT, gl::RENDERBUFFER, m_TimingDepth);
+    if (gl.CheckFramebufferStatus(gl::FRAMEBUFFER) != gl::FRAMEBUFFER_COMPLETE)
+    {
+        ReleaseTimingTarget();
+        return false;
+    }
+    m_TimingWidth = width;
+    m_TimingHeight = height;
+    return true;
+}
+
+void GLMesh3DBackend::ReleaseTimingTarget()
+{
+    const GL& gl = m_Device.gl();
+    if (m_TimingFramebuffer)
+    {
+        gl.DeleteFramebuffers(1, &m_TimingFramebuffer);
+        const GLuint renderbuffers[2] = { m_TimingColor, m_TimingDepth };
+        gl.DeleteRenderbuffers(2, renderbuffers);
+    }
+    m_TimingFramebuffer = m_TimingColor = m_TimingDepth = 0;
+    m_TimingWidth = m_TimingHeight = 0;
+}
+
+void GLMesh3DBackend::TimeDraw(int count, unsigned int indexType, const void* offset, uint16_t part, bool writesDepth,
+                               bool ownShader)
+{
+    const GL& gl = m_Device.gl();
+    // Where the draw went, to go back to.
+    constexpr GLenum kFramebufferBinding = 0x8CA6;
+    constexpr GLenum kViewport = 0x0BA2;
+    GLint bound = 0;
+    GLint view[4] = {};
+    gl.GetIntegerv(kFramebufferBinding, &bound);
+    gl.GetIntegerv(kViewport, view);
+    if (view[2] <= 0 || view[3] <= 0 || !EnsureTimingTarget(view[2], view[3]))
+    {
+        gl.BindFramebuffer(gl::FRAMEBUFFER, static_cast<GLuint>(bound));
+        return;
+    }
+    gl.BindFramebuffer(gl::FRAMEBUFFER, m_TimingFramebuffer);
+    gl.Viewport(0, 0, view[2], view[3]);
+
+    // Each time a picture of its own: cleared, the draw, and a pixel read
+    // back, which waits until the GPU has drawn it all; and right beside it
+    // the same without the draw, which comes off. The middle of five, so a
+    // time the driver or the system took for something else (a program
+    // made for this picture, another window drawn, the GPU's clock
+    // changing) drops out.
+    constexpr int kRepeats = 5;
+    uint8_t pixel[4];
+    const auto pass = [&](bool draw)
+    {
+        const auto start = std::chrono::steady_clock::now();
+        gl.DepthMask(gl::kTrue);
+        gl.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+        if (draw)
+        {
+            gl.DepthMask(writesDepth ? gl::kTrue : gl::kFalse);
+            gl.DrawElements(gl::TRIANGLES, static_cast<GLsizei>(count), static_cast<GLenum>(indexType), offset);
+        }
+        gl.ReadPixels(0, 0, 1, 1, gl::RGBA, gl::UNSIGNED_BYTE, pixel);
+        return std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
+    };
+    // First what the frame queued before it, which the GPU does in order.
+    pass(false);
+    float took[kRepeats];
+    for (float& ms : took)
+    {
+        const float empty = pass(false);
+        ms = pass(true) - empty;
+    }
+    std::nth_element(took, took + kRepeats / 2, took + kRepeats);
+    DrawTime time;
+    time.object = m_DrawName;
+    time.part = part;
+    time.triangles = static_cast<uint32_t>(count / 3);
+    time.ms = std::max(took[kRepeats / 2], 0.0f);
+    time.mirror = m_Mirror;
+    time.ownShader = ownShader;
+    m_DrawTimes.draws.push_back(std::move(time));
+    m_DrawTimes.repeats = kRepeats;
+
+    gl.BindFramebuffer(gl::FRAMEBUFFER, static_cast<GLuint>(bound));
+    gl.Viewport(view[0], view[1], view[2], view[3]);
+    gl.DepthMask(writesDepth ? gl::kTrue : gl::kFalse);
+}
+
 void GLMesh3DBackend::EndFrame()
 {
+    if (m_TimeDraws)
+    {
+        m_TimeDraws = false;
+        if (!m_DrawTimes.draws.empty())
+        {
+            NoteDrawTimes(std::move(m_DrawTimes));
+            m_AutoTiming = false;
+        }
+        else if (m_AutoTiming)
+        {
+            // A frame is begun again after 2D drawn over its meshes; timed
+            // there, nothing was drawn. The next one, then.
+            RequestDrawTimes();
+        }
+        m_DrawTimes = DrawTimes{};
+    }
     if (m_Ready && m_Drawn && m_Device.MakeCurrent())
     {
+        // Programs still being made as the game starts left meshes out:
+        // black rather than half a scene, until every one is made.
+        const bool skipped = m_Device.TakeSkipped();
+        if (skipped)
+        {
+            const GL& gl = m_Device.gl();
+            if (m_Presenter)
+            {
+                m_Presenter->BindFrame(m_Width, m_Height);
+            }
+            else
+            {
+                gl.BindFramebuffer(gl::FRAMEBUFFER, m_Framebuffer);
+                gl.Viewport(0, 0, m_Width, m_Height);
+            }
+            gl.Disable(gl::SCISSOR_TEST);
+            gl.ClearColor(0.0f, 0.0f, 0.0f, m_Presenter ? 1.0f : 0.0f);
+            gl.DepthMask(gl::kTrue);
+            gl.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
+        }
+        m_Device.FrameDrawn(skipped);
         // A program for a weather to come, while this frame's are all made.
         m_Device.WarmOne();
         m_Program = nullptr;
@@ -2064,9 +2900,11 @@ void GLMesh3DBackend::EndFrame()
     {
         KeepLastFrame();
     }
-    else if (m_Ready && !m_WantLastFrame)
+    else if (m_Ready && m_Drawn && !m_WantLastFrame)
     {
-        // Nothing read it: the next frame to has none to read.
+        // Nothing read it: the next frame to has none to read. Only a batch
+        // that drew: 2D between meshes splits a frame into batches, and an
+        // empty one after the one that kept it dropped it every frame.
         m_LastFrameKept = false;
     }
     if (m_Stage && m_Device.MakeCurrent())

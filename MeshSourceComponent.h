@@ -26,6 +26,12 @@ struct MeshView
     /// of 1 from the eye: a part `size` long `distance` away covers
     /// size * pixelsAtOne / distance pixels.
     float pixelsAtOne = 0.0f;
+    /// Drawn into a light's shadow map: a mesh may give a cheaper shape
+    /// with the same outline, as only its shadow shows.
+    bool shadow = false;
+    /// Drawn into the scene's mirror image (MeshComponent's mirrorsScene),
+    /// at half the frame's size: a mesh may give a cheaper shape.
+    bool mirror = false;
 };
 
 /// A component that makes a mesh in code: a tree grown from a few numbers, a
@@ -36,6 +42,13 @@ struct MeshView
 /// The source owns the mesh and its materials, and keeps them alive while it
 /// lives. When the data behind the mesh changes it gives the mesh a new
 /// `revision` (NextRevision()), so a GPU backend uploads it again.
+class MeshSourceComponent;
+
+/// The wind of the scene `anyObject` is in: the first backdrop's that gives
+/// one (MeshSourceComponent::ProvideWind). False, and `out` as it was, when
+/// none does.
+DEKI_3D_API bool SceneWind(const Deki::Object* anyObject, Wind3D& out);
+
 class DEKI_3D_API MeshSourceComponent : public Deki::Component
 {
 public:
@@ -81,6 +94,12 @@ public:
     /// it is laid over all of them. It hides nothing and casts no shadows.
     virtual bool IsOverlay() const { return false; }
 
+    /// Whether the mesh is ground, as a terrain is: much of the screen, and
+    /// hidden in much of it by what stands on it. Ground is drawn after the
+    /// batch's other solid meshes and before its backdrops, so a GPU skips
+    /// its pixels that they hide instead of shading them first.
+    virtual bool IsGround() const { return false; }
+
     /// The haze a backdrop gives the scene: a sky's colour at the horizon, so
     /// far things fade into the sky behind them. False for none.
     virtual bool ProvideHaze(Haze3D& out) const
@@ -100,6 +119,14 @@ public:
     /// How wet the scene's surfaces are and how much snow lies on them, a
     /// backdrop's weather. False for none.
     virtual bool ProvideWeather(Weather3D& out) const
+    {
+        (void)out;
+        return false;
+    }
+
+    /// The wind a backdrop gives the scene: which way and how hard it blows
+    /// now (Wind3D). False for none.
+    virtual bool ProvideWind(Wind3D& out) const
     {
         (void)out;
         return false;

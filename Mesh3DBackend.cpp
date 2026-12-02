@@ -1,9 +1,13 @@
 #include "Mesh3DBackend.h"
 
+#include <deki/LogSystem.h>
+
 #include <cmath>
 
 #include <algorithm>
 #include <atomic>
+#include <map>
+#include <mutex>
 
 namespace Deki3D
 {
@@ -149,6 +153,88 @@ uint32_t NextRevision()
         revision = s_Revision.fetch_add(1) + 1;
     }
     return revision;
+}
+
+namespace
+{
+std::atomic<bool> s_DrawTimesWanted{ false };
+std::mutex s_DrawTimesLock;
+DrawTimes s_DrawTimes;
+uint32_t s_DrawTimesSerial = 0;
+}  // namespace
+
+void RequestDrawTimes()
+{
+    s_DrawTimesWanted = true;
+}
+
+bool TakeDrawTimesRequest()
+{
+    return s_DrawTimesWanted.exchange(false);
+}
+
+void NoteDrawTimes(DrawTimes&& times)
+{
+    // Each object's draws together, and the costliest draws on their own.
+    float total = 0.0f;
+    struct Sum
+    {
+        float ms = 0.0f;
+        uint32_t draws = 0;
+        uint32_t triangles = 0;
+    };
+    std::map<std::string, Sum> objects;
+    for (const DrawTime& draw : times.draws)
+    {
+        total += draw.ms;
+        Sum& sum = objects[draw.mirror ? draw.object + " (mirror)" : draw.object];
+        sum.ms += draw.ms;
+        ++sum.draws;
+        sum.triangles += draw.triangles;
+    }
+    std::vector<std::pair<std::string, Sum>> byObject(objects.begin(), objects.end());
+    std::sort(byObject.begin(), byObject.end(), [](const auto& a, const auto& b) { return a.second.ms > b.second.ms; });
+    std::vector<const DrawTime*> costliest;
+    for (const DrawTime& draw : times.draws)
+    {
+        costliest.push_back(&draw);
+    }
+    std::sort(costliest.begin(), costliest.end(), [](const DrawTime* a, const DrawTime* b) { return a->ms > b->ms; });
+    const auto share = [total](float ms) { return total > 0.0f ? ms * 100.0f / total : 0.0f; };
+
+    DEKI_LOG_INFO("deki-3d: draw times, %dx%d, each draw alone (the middle of %d): %u draws, %.2f ms together",
+                  static_cast<int>(times.width), static_cast<int>(times.height), times.repeats,
+                  static_cast<unsigned>(times.draws.size()), static_cast<double>(total));
+    for (const auto& [name, sum] : byObject)
+    {
+        DEKI_LOG_INFO("deki-3d:   object %7.2f ms %5.1f%%  %s: %u draws, %u triangles", static_cast<double>(sum.ms),
+                      static_cast<double>(share(sum.ms)), name.c_str(), static_cast<unsigned>(sum.draws),
+                      static_cast<unsigned>(sum.triangles));
+    }
+    constexpr size_t kLogged = 30;
+    for (size_t i = 0; i < costliest.size() && i < kLogged; ++i)
+    {
+        const DrawTime& draw = *costliest[i];
+        DEKI_LOG_INFO("deki-3d:   draw %7.2f ms %5.1f%%  %s%s part %u: %u triangles%s", static_cast<double>(draw.ms),
+                      static_cast<double>(share(draw.ms)), draw.object.c_str(), draw.mirror ? " (mirror)" : "",
+                      static_cast<unsigned>(draw.part), static_cast<unsigned>(draw.triangles),
+                      draw.ownShader ? ", own shader" : "");
+    }
+
+    std::lock_guard<std::mutex> lock(s_DrawTimesLock);
+    s_DrawTimes = std::move(times);
+    s_DrawTimes.serial = ++s_DrawTimesSerial;
+}
+
+bool LastDrawTimes(DrawTimes& out)
+{
+    std::lock_guard<std::mutex> lock(s_DrawTimesLock);
+    if (s_DrawTimes.serial == 0)
+    {
+        return false;
+    }
+    out = s_DrawTimes;
+    return true;
 }
 
 }  // namespace Deki3D

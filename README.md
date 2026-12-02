@@ -310,7 +310,10 @@ float4 Shade(Fragment f)
   alpha the coverage), `f.uv`, `f.normal` and `f.position` (world space),
   `f.light` (per channel, 1 the colour as it is), `f.shadow` (vertex lit: how
   much of shadow map 1's and 2's light reaches the pixel) and `f.pixel` are
-  there to build on. `LightAt(position, normal)` is the scene's light at a
+  there to build on. `f.data0` and `f.data1` are the mesh's own eight bytes,
+  each 0 to 1, blended between its corners, for a mesh whose vertex layout
+  has them (`VertexLayout::dataOffset`, `VertexPNTCD`): a terrain's layers,
+  say. They are 0 for any other mesh, which pays nothing for them. `LightAt(position, normal)` is the scene's light at a
   world position, shadows and all, for a shader that lights per pixel.
 - Uniforms: `uTime` (seconds), `uParams` and `uColor` (the component's
   `shaderParams` and `shaderColor`), `uAmbient` and `uAmbientGround` (the
@@ -322,6 +325,11 @@ float4 Shade(Fragment f)
   whose component says it is a mirror (`MeshComponent::mirrorsScene`;
   deki-terrain's Water does). `uInMirror` is 1 in a program drawing into
   that image, and `uWaterLevel` is the height of the scene's water.
+- `uWind` is the scene's wind (`Wind3D`, a sky's): which way it blows (xy)
+  and how far its air near the ground has moved, in metres (zw, 0 to 2048,
+  as it starts again there). Roll gusts by zw across waves fixed to the
+  ground that repeat every 2048 metres, and a wind that turns changes only
+  the way they roll.
 - `LastFrameAt(float4 at)` gives the frame before this one where `at` was in
   it: a place in the world (w 1) or a way to look from the eye (w 0). Its
   alpha says how far to trust it: 1 on the screen, fading to 0 at its edge,

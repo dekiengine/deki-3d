@@ -17,6 +17,7 @@
 #include "Mesh3D.h"
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace Deki3D
@@ -33,8 +34,8 @@ struct Light3D
         Spot = 2,
     };
     Kind kind = Kind::Directional;
-    Deki::Vector3 color = Deki::Vector3(1.0f, 1.0f, 1.0f);  // times its intensity: 1 lights a colour as it is
-    Deki::Vector3 position;                                 // point and spot
+    Deki::Vector3 color = Deki::Vector3(1.0f, 1.0f, 1.0f);       // times its intensity: 1 lights a colour as it is
+    Deki::Vector3 position;                                      // point and spot
     Deki::Vector3 direction = Deki::Vector3(0.0f, -1.0f, 0.0f);  // the way it travels, unit: directional and spot
     float range = 1.0f;                                          // point and spot: where it fades to nothing
     float cosOuter = 0.0f;  // spot: the cosines of its cone's edge, and of where it starts to fade
@@ -116,6 +117,9 @@ struct RasterConfig
     /// its pixels into the buffer, which then holds the whole picture, as
     /// anything that reads the frame back afterwards needs.
     bool composeOnGpu = true;
+    /// Samples a pixel of the frame built on the GPU (Mesh3DSettings's
+    /// Anti-aliasing): 1 for none.
+    int samples = 1;
 
     /// The light of the lit shading models: the ambient, and up to kMaxLights
     /// lights. The default is a grey ambient and a sun from above, in front,
@@ -151,6 +155,11 @@ struct RasterConfig
 
     /// The frame's colour grade. The GPU only; Mesh3DPass sets the scene's.
     Grade3D grade;
+
+    /// The scene's wind, which a GPU's shaders read as uWind: which way it
+    /// blows (xy) and how far its air has moved (zw, Wind3D). Mesh3DPass
+    /// sets the scene's.
+    Wind3D wind;
 
     /// The height of the scene's water (MeshComponent's levelWater), which
     /// a GPU's shaders read as uWaterLevel; far below everything without
@@ -207,6 +216,48 @@ DEKI_3D_API void NoteMeshStats(const MeshFrameStats& stats);
 /// The last frame's stats of each picture size drawn lately, up to `room`
 /// of them, the newest first. How many there are.
 DEKI_3D_API int LastMeshStats(MeshFrameStats* out, int room);
+
+/// One draw of a frame, timed on its own: a GPU backend draws it again into
+/// a picture of its own, cleared, a few times, and takes off what the same
+/// picture costs empty. A tile-based GPU (a handheld's Mali) shades a whole
+/// picture's pixels after all its draws are in, so no timer round a draw in
+/// the frame can tell its cost; drawn alone, it can. Alone, nothing in front
+/// hides any of its pixels, so a draw that is mostly hidden in the frame
+/// costs more here: the order of the draws is what to read, more than the
+/// sum.
+struct DrawTime
+{
+    std::string object;  // the name of the object whose mesh it is
+    uint16_t part = 0;   // the mesh's part (Submesh3D) drawn
+    uint32_t triangles = 0;
+    float ms = 0.0f;
+    bool mirror = false;     // drawn into the mirror image, at half the size
+    bool ownShader = false;  // its material draws with a shader of its own
+};
+
+/// What one frame's draws cost, each on its own (DrawTime).
+struct DrawTimes
+{
+    std::vector<DrawTime> draws;  // in the order they were drawn
+    int32_t width = 0;            // the picture's size
+    int32_t height = 0;
+    int repeats = 0;      // times each draw was drawn to time it
+    uint32_t serial = 0;  // one more for each frame timed
+};
+
+/// Has the next frame a GPU backend draws time each of its draws on its own
+/// (DrawTime). It stalls that frame for as long as its draws take a few
+/// times over. On a device whose profiler is on (DekiRendering::
+/// RenderProfiler), one frame some seconds in is timed by itself.
+DEKI_3D_API void RequestDrawTimes();
+/// Whether a frame is wanted timed, and no longer: for the backend to start
+/// one.
+DEKI_3D_API bool TakeDrawTimesRequest();
+/// Keeps a frame's draw times as the last, and writes them to the log, the
+/// costliest first, with each object's together.
+DEKI_3D_API void NoteDrawTimes(DrawTimes&& times);
+/// The last frame timed; false before any.
+DEKI_3D_API bool LastDrawTimes(DrawTimes& out);
 
 class Mesh3DBackend
 {
@@ -267,6 +318,16 @@ public:
     /// backend that does not count.
     virtual MeshFrameStats TakeStats() { return MeshFrameStats{}; }
 
+    /// Whether this frame times each draw on its own (RequestDrawTimes):
+    /// the pass then names what it draws (NameDraws). Asked after BeginFrame.
+    virtual bool TimesDraws() const { return false; }
+    /// Names the object whose meshes the draws from here on are, for the
+    /// draw times.
+    virtual void NameDraws(const char* object) { (void)object; }
+    /// The draws this frame has timed so far, in the order drawn; null when
+    /// it times none.
+    virtual const std::vector<DrawTime>* DrawTimesSoFar() const { return nullptr; }
+
     /// Whether this backend draws a mirror image (BeginMirror): the GPU's
     /// does, the software rasteriser does not.
     virtual bool DrawsMirror() const { return false; }
@@ -279,6 +340,31 @@ public:
     /// that camera is: the frame's, mirrored.
     virtual void BeginMirror(const Deki::Vector3& eye) { (void)eye; }
     virtual void EndMirror() {}
+
+    /// Whether this backend keeps a reflection probe (BeginProbeFace): the
+    /// GPU's does.
+    virtual bool DrawsProbe() const { return false; }
+    /// Starts drawing view `face` of the reflection probe, from `eye`: 0 +X,
+    /// 1 -X, 2 +Z, 3 -Z, 4 +Y (up), each kProbeFace square, 90 degrees
+    /// across (the shaders' ProbeAt). Called after BeginFrame and before the
+    /// frame's first DrawMesh; every DrawMesh up to EndProbeFace goes into it.
+    virtual void BeginProbeFace(int face, const Deki::Vector3& eye)
+    {
+        (void)face;
+        (void)eye;
+    }
+    virtual void EndProbeFace() {}
+    /// Where the probe was taken from, for the frame's shaders; `ready` once
+    /// every face has been drawn.
+    virtual void SetProbePlace(const Deki::Vector3& place, bool ready)
+    {
+        (void)place;
+        (void)ready;
+    }
+    /// A probe face's side, in pixels.
+    static constexpr int kProbeFace = 256;
+    /// Its faces: the four round and the one up.
+    static constexpr int kProbeFaces = 5;
 
     /// Whether the batch's meshes reach the frame through the buffer: the
     /// software rasteriser's do, and a GPU backend's that it reads back. A
@@ -312,6 +398,12 @@ DEKI_3D_API void DestroyGpuBackend(Mesh3DBackend* backend);
 /// For the log: "OpenGL 3.3" or "OpenGL ES 3.0".
 DEKI_3D_API const char* GpuBackendName();
 #endif
+
+/// The software rasteriser, for another package to draw with by hand: a
+/// picture of a mesh taken in the editor, say. Only DestroySoftwareBackend
+/// may delete what this makes.
+DEKI_3D_API Mesh3DBackend* CreateSoftwareBackend();
+DEKI_3D_API void DestroySoftwareBackend(Mesh3DBackend* backend);
 
 /// A fresh, never-zero Mesh3D or Texture3D revision, for whoever builds one
 /// over new data. A GPU backend keeps uploads by revision.

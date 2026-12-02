@@ -28,7 +28,9 @@
 
 #include "Mesh3DBackend.h"
 
+#include <chrono>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace DekiGL
@@ -52,9 +54,8 @@ public:
 
     void BeginFrame(uint8_t* buffer, int32_t width, int32_t height, Deki::ColorFormat format,
                     const RasterConfig& config) override;
-    void DrawMesh(const Mesh3D& mesh, const Material3D* materials, uint16_t materialCount,
-                  const Deki::Mat4& mvp, const Deki::Mat4& normalMatrix,
-                  const Deki::Mat4& model = Deki::Mat4::Identity()) override;
+    void DrawMesh(const Mesh3D& mesh, const Material3D* materials, uint16_t materialCount, const Deki::Mat4& mvp,
+                  const Deki::Mat4& normalMatrix, const Deki::Mat4& model = Deki::Mat4::Identity()) override;
     void EndFrame() override;
     bool ReadTarget(std::vector<uint8_t>& rgba, int32_t& width, int32_t& height) override;
     /// Only when it reads back: into the presenter's frame, nothing.
@@ -64,6 +65,9 @@ public:
     void DrawShadowCaster(int slot, const Mesh3D& mesh, const Material3D* materials, uint16_t materialCount,
                           const Deki::Mat4& model) override;
     bool DrawsMirror() const override { return true; }
+    bool TimesDraws() const override { return m_TimeDraws; }
+    void NameDraws(const char* object) override { m_DrawName = object ? object : ""; }
+    const std::vector<DrawTime>* DrawTimesSoFar() const override { return m_TimeDraws ? &m_DrawTimes.draws : nullptr; }
     MeshFrameStats TakeStats() override
     {
         const MeshFrameStats stats = m_Stats;
@@ -72,6 +76,14 @@ public:
     }
     void BeginMirror(const Deki::Vector3& eye) override;
     void EndMirror() override;
+    bool DrawsProbe() const override { return true; }
+    void BeginProbeFace(int face, const Deki::Vector3& eye) override;
+    void EndProbeFace() override;
+    void SetProbePlace(const Deki::Vector3& place, bool ready) override
+    {
+        m_ProbePlace = place;
+        m_ProbeReady = ready;
+    }
 
 private:
     /// Sets the GPU up for the batch, at its first mesh: pushes the 2D drawn
@@ -94,12 +106,25 @@ private:
     void BindShadowMaps();
     /// Copies the frame as it stands into the one kept for the next (uLastFrame).
     void KeepLastFrame();
+    /// Makes the frame before's depth texture the frame's size, with its
+    /// framebuffer, if it is not already. False when the GPU cannot.
+    bool EnsureLastDepth();
     /// Makes the mirror image's texture and framebuffer of this size, if
     /// they are not already. False when the GPU cannot.
     bool EnsureMirror(int32_t width, int32_t height);
+    /// Makes the reflection probe's texture and framebuffer, if they are not
+    /// already. False when the GPU cannot.
+    bool EnsureProbe();
     /// What both the mirror image and the frame need of the config before
     /// anything is drawn: its lights' ways a unit long, and the time.
     void Prepare();
+    /// Draws the draw just made again, alone, into the timing picture, and
+    /// keeps what it cost (DrawTime). Everything it needs is bound.
+    void TimeDraw(int count, unsigned int indexType, const void* offset, uint16_t part, bool writesDepth,
+                  bool ownShader);
+    /// Makes the timing picture `width` x `height`, if it is not already.
+    bool EnsureTimingTarget(int32_t width, int32_t height);
+    void ReleaseTimingTarget();
 
     GLDevice& m_Device;
 
@@ -124,6 +149,14 @@ private:
     Deki::Mat4 m_LastFrameAt;      // the world to its clip space
     bool m_LastFrameKept = false;  // there is one: the frame before was kept
     bool m_WantLastFrame = false;  // a program drawn this frame reads it
+    // Its depth, at the frame's own size, for a program that reads it
+    // (uLastFrameDepth).
+    unsigned int m_LastDepthFramebuffer = 0;
+    unsigned int m_LastDepthTexture = 0;
+    int32_t m_LastDepthWidth = 0;
+    int32_t m_LastDepthHeight = 0;
+    bool m_LastDepthKept = false;  // kept with the frame before
+    bool m_WantLastDepth = false;  // a program drawn this frame reads it
     // The mirror image (uMirror), at half the size: only for a frame with a
     // mesh that mirrors.
     unsigned int m_MirrorFramebuffer = 0;
@@ -131,7 +164,16 @@ private:
     unsigned int m_MirrorDepth = 0;
     int32_t m_MirrorWidth = 0;
     int32_t m_MirrorHeight = 0;
-    bool m_Mirror = false;     // between BeginMirror and EndMirror: DrawMesh draws into it
+    bool m_Mirror = false;  // between BeginMirror and EndMirror: DrawMesh draws into it
+    // The reflection probe (uProbe): its faces side by side, three across and
+    // two up, with a depth buffer as large; where it was taken from, and
+    // whether all of it is drawn. m_Mirror is set while a face is drawn too.
+    unsigned int m_ProbeFramebuffer = 0;
+    unsigned int m_ProbeTexture = 0;
+    unsigned int m_ProbeDepth = 0;
+    Deki::Vector3 m_ProbePlace;
+    bool m_ProbeReady = false;
+    bool m_InProbe = false;    // between BeginProbeFace and EndProbeFace
     Deki::Vector3 m_FrameEye;  // the config's eye, while the mirrored camera's stands in for it
     bool m_Prepared = false;   // Prepare() has run for this batch
     MeshFrameStats m_Stats;    // what was drawn since TakeStats
@@ -168,8 +210,27 @@ private:
     const Deki::Mat4* m_NormalMatrix = nullptr;
     const Deki::Mat4* m_Model = nullptr;
     bool m_HasNormals = false;
+    bool m_HasData = false;
 
     std::vector<uint8_t> m_Readback;
+
+    // Timing each draw on its own (RequestDrawTimes): this frame does, the
+    // object drawn, what each draw cost, and the picture they are timed in,
+    // the size of the one drawn into.
+    bool m_TimeDraws = false;
+    std::string m_DrawName;
+    DrawTimes m_DrawTimes;
+    unsigned int m_TimingFramebuffer = 0;
+    unsigned int m_TimingColor = 0;
+    unsigned int m_TimingDepth = 0;
+    int32_t m_TimingWidth = 0;
+    int32_t m_TimingHeight = 0;
+    // Frames drawn soon after the one before while the profiler is on,
+    // until the one it times by itself.
+    uint32_t m_SettledFrames = 0;
+    std::chrono::steady_clock::time_point m_LastBegun;
+    bool m_AutoTimed = false;
+    bool m_AutoTiming = false;  // the settled frame's timing asked for and not noted yet
 };
 
 }  // namespace Deki3D

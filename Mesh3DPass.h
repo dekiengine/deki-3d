@@ -10,11 +10,10 @@ namespace DekiRendering
 {
 class CameraComponent;
 class ShaderAsset;
-}
+}  // namespace DekiRendering
 namespace Deki3D
 {
 class MeshComponent;
-class ImpostorAsset;
 
 /// Draws every MeshComponent the renderer hands it, into the same framebuffer
 /// the 2D content uses.
@@ -66,11 +65,15 @@ private:
     void Flush();
     /// Ends the batch, telling a GPU drawing the 2D what it wrote.
     void EndBatch();
+    /// Draws the batch's ground, held back until its other solid meshes drew.
+    void DrawGround();
     /// Draws the batch's backdrops, held back until its other meshes drew.
     void DrawBackdrops();
     /// Draws the batch's overlays, after its backdrops.
     void DrawOverlays();
     void DrawLaidOver();
+    /// Names `obj` to a backend timing each draw (Mesh3DBackend::NameDraws).
+    void NameDraws(const Deki::Object* obj);
     /// A step of the frame the Frame Debugger takes (deki-rendering's
     /// FrameDebug.h): what `name` drew, with the picture it drew into.
     void DebugStep(const char* name, const Deki::Object* obj, const Mesh3D& geometry, size_t materials,
@@ -89,17 +92,26 @@ private:
     /// mesh and backdrop above the mirror, through the camera mirrored in
     /// it.
     void DrawMirror(const Deki::Object* sceneObject);
+    /// Draws a face of the reflection probe, when a mesh wants one
+    /// (MeshComponent's wantsProbe) and it needs drawing: its place moved,
+    /// the sun turned, or a while has gone by (the clouds move).
+    void DrawProbe(const Deki::Object* sceneObject);
+    // The probe: where it was taken from, the sun's way then, the faces
+    // still to draw, when it was last begun, and whether it has all of them.
+    Deki::Vector3 m_ProbeAt;
+    Deki::Vector3 m_ProbeSun;
+    int m_ProbeFacesLeft = 0;
+    uint32_t m_ProbeBegun = 0;
+    bool m_ProbeWhole = false;
+    /// The materials just built (BuildMaterials) without their shaders, for
+    /// a mesh that casts its shadow from its still shape (stillShadow).
+    void StillShadow(const MeshComponent& mesh);
     /// The materials `mesh` draws with, in m_Materials: its asset's, with the
     /// component's settings over them, in `shading`.
     void BuildMaterials(const MeshComponent& mesh, ShadingModel shading);
     /// How many pixels across `mesh`'s bounds are on the screen, placed by
     /// `model` on an object scaled by `scale` at most.
     float PixelsAcross(const Mesh3D& mesh, const Deki::Mat4& model, float scale) const;
-    /// Draws `pictures` in place of the mesh of `obj`: one card, laid where
-    /// the picture nearest the line of sight was taken. With `shows` below 1
-    /// that much of it is laid over the mesh, which is drawn already.
-    void DrawImpostor(const Deki::Object* obj, const ImpostorAsset& pictures, const Deki::Mat4& model,
-                      const Deki::Mat4& rotation, ShadingModel shading, float shows);
     /// The GPU backend, made on first use; null where there is none.
     Mesh3DBackend* Gpu();
 
@@ -114,6 +126,7 @@ private:
     // Rebuilt per object from the mesh's materials and the component's
     // overrides. A member, so its storage is reused across objects and frames.
     std::vector<Material3D> m_Materials;
+    std::vector<Material3D> m_StandInMaterials;
     Deki::Mat4 m_ViewProjection;
     // Its two parts, for the mirrored camera (DrawMirror).
     Deki::Mat4 m_View;
@@ -132,6 +145,15 @@ private:
     std::vector<uint8_t> m_DebugPixels;
     int32_t m_DebugWidth = 0;
     int32_t m_DebugHeight = 0;
+    // The batch's timed draws (Mesh3DBackend::DrawTimesSoFar) a step has
+    // already been given.
+    size_t m_TimedSeen = 0;
+    /// The timed draws since the last step: what they took together, or
+    /// below 0 for none timed, and a detail saying so.
+    float TimedDraws(std::vector<std::pair<std::string, std::string>>& details) const;
+    /// Gives the step just added those draws as its draw calls, naming their
+    /// objects when `objects`, and moves past them.
+    void TimeStep(float ms, bool objects);
 
     DekiRendering::CameraComponent* m_Camera = nullptr;
 
@@ -161,6 +183,7 @@ private:
         bool valid = false;
         Deki::Vector3 direction, centre;
         float radius = 0.0f;
+        float nearest = 0.0f, farthest = 0.0f;
         Deki::Mat4 viewProjection;
     };
     ShadowView m_ShadowViews[RasterConfig::kMaxShadows];
@@ -170,6 +193,7 @@ private:
     struct Backdrop
     {
         const Mesh3D* geometry;
+        const Deki::Object* object = nullptr;
         std::vector<Material3D> materials;
         Deki::Mat4 mvp, normalMatrix, model;
         float distance = 0.0f;  // of its middle from the eye, for the ones laid over
@@ -179,6 +203,10 @@ private:
     };
     std::vector<Backdrop> m_Backdrops;
     size_t m_BackdropCount = 0;
+    // The batch's ground (MeshSourceComponent::IsGround), drawn before its
+    // backdrops, the same way.
+    std::vector<Backdrop> m_Ground;
+    size_t m_GroundCount = 0;
     // The batch's overlays (MeshSourceComponent::IsOverlay), drawn after its
     // backdrops, the same way.
     std::vector<Backdrop> m_Overlays;

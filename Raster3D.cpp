@@ -2260,3 +2260,18 @@ void Raster3D::FillTriangleInTile(const RasterTri& tri, int minX, int minY, int 
 }
 
 }  // namespace Deki3D
+
+namespace Deki3D
+{
+
+Mesh3DBackend* CreateSoftwareBackend()
+{
+    return new Raster3D();
+}
+
+void DestroySoftwareBackend(Mesh3DBackend* backend)
+{
+    delete backend;
+}
+
+}  // namespace Deki3D

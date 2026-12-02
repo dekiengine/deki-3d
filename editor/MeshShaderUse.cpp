@@ -8,7 +8,9 @@
 // alpha test are uniforms, so a batch of materials never switches programs.
 //
 // A file's hooks, each optional:
-//   float3 Displace(float3 position, float3 normal)   moves a vertex
+//   float3 Displace(float3 position, float3 normal)   moves a vertex; it can
+//                                                     read the corner's
+//                                                     colour (gCornerColour)
 //   float4 Shade(Fragment f)                          colours a pixel; f is
 //                                                     what the shading model
 //                                                     would draw, and why
@@ -46,26 +48,24 @@ uniform float2 uShadowBias;
 uniform int uShading;            // ShadingModel: 0 unlit, 1 vertex lit, 2 flat
 uniform int uShadowMaps;         // how many shadow maps the lights cast into this frame, 0 for none
 uniform int uHasNormals;
+uniform int uHasData;            // the mesh has bytes of its own (VertexLayout::dataOffset), written into the program
 uniform int uAffine;             // texturing without perspective correction
 uniform int uSnap;               // projected vertices on whole pixels
 uniform float2 uViewport;
 uniform float uTime;             // seconds, for a shader that moves
+#ifdef DEKI_DISPLACE
+// The corner Displace moves: its colour, as the mesh gives it. A mesh can
+// carry numbers for it there, such as how far up a tree the corner is.
+static float4 gCornerColour;
+#endif
 uniform float3 uParams;          // the component's shader parameters
 uniform float4 uColor;           // the component's shader colour
-uniform int uTexMode;            // 0 none, 1 colour texels, 2 coverage only (ALPHA8), 3 and 4 an impostor's
-                                 // card: its pictures' colour texels, with the surface's normals and depth to
-                                 // their right (3) or below them (4), blended as uPicture says
+uniform int uTexMode;            // 0 none, 1 colour texels, 2 coverage only (ALPHA8)
 uniform int uAlphaTest;          // discard the texels the texture calls holes
 uniform float4 uTint;
 uniform float uOpacity;          // 1 solid; below 1, how much shows of a material laid over what is drawn already
 uniform int uLaidOver;           // the material is laid over (uOpacity below 1), written into the program: Shade's alpha counts
 uniform int uVariant;            // the material's own switch (Material3D::shaderVariant, 0 to 3), written into the program
-// An impostor's card (Mesh3D.h's PictureBlend): three vectors for each of the
-// three pictures round the line of sight. [0] xy its corner of the image, zw
-// how far a texel moves for a whole depth; [1] the card's across and up in
-// the picture's measure; [2] x its share of the pixel, y the pictures to a
-// side of the image.
-uniform float4 uPicture[9];
 uniform int uTextures;           // which of uTexture1 to uTexture6 the material gives: bit 0 uTexture1; bit 6 uTextureArray
 // The scene's haze (Mesh3D.h's Haze3D): its colour away from the sun (rgb)
 // and how much a unit of distance thickens it (a, 0 for none); its colour
@@ -83,6 +83,9 @@ uniform int uCloudShade;
 // it): a shader can leave out there what a small image bent by ripples
 // does not show.
 uniform int uInMirror;
+// 1 in the program that draws a mesh into a shadow map (written into it):
+// only where it is counts there, not its colour.
+uniform int uCasting;
 uniform float3 uCloudPlace;
 // How much of the directional lights' light a mesh that does not read the
 // clouds' shade takes: what gets through the clouds all over, 1 without any.
@@ -107,6 +110,15 @@ uniform float uGradeLift;
 // The height of the scene's water (MeshComponent's levelWater), in the
 // world; far below everything in a scene without any.
 uniform float uWaterLevel;
+// The scene's wind (Mesh3D.h's Wind3D): which way it blows (xy, a unit x
+// and z) and how far its air near the ground has moved, in metres (zw, 0 to
+// Wind3D::kRepeat, 2048, as it starts again there). Roll gusts by zw, read
+// from a pattern that repeats every 2048 metres: a wind that turns then
+// changes only the way they go.
+uniform float4 uWind;
+// Where the reflection probe was taken from (xyz), and w 1 when there is
+// one to read (ProbeAt).
+uniform float4 uProbePlace;
 uniform float4 uWeather;
 uniform float3 uSnowWhite;
 
@@ -142,11 +154,24 @@ SamplerState uCloudShadeMapSampler;
 // scene, or glass that bends it (LastFrameAt).
 Texture2D uLastFrame;
 SamplerState uLastFrameSampler;
+// The frame before's depth, at the frame's own size: how far off what was
+// drawn at each place lay, as the depth buffer holds it (0 near, 1 far, and
+// 1 where nothing was). Kept only while a shader that reads it is drawn:
+// for water that reflects the screen, to leave out what stands in front of
+// it (LastFrameDepthAt).
+Texture2D uLastFrameDepth;
+SamplerState uLastFrameDepthSampler;
 // The scene as a level mirror shows it, at half the frame's size, drawn
 // before the frame's meshes: for a mesh that is one (MeshComponent's
 // mirrorsScene), such as water. Read with MirrorAt.
 Texture2D uMirror;
 SamplerState uMirrorSampler;
+// The reflection probe: the scene round a place, five views of 256 pixels
+// side by side (deki-3d's Mesh3DBackend::BeginProbeFace), drawn now and
+// then for a mesh that asks for it (MeshComponent's wantsProbe). Read with
+// ProbeAt.
+Texture2D uProbe;
+SamplerState uProbeSampler;
 SamplerState uTextureArraySampler;
 
 // How much of shadow map `map`'s light (1 or 2) reaches `position`: 0 in its
@@ -196,6 +221,58 @@ float4 LastFrameAt(float4 at)
     const float2 inside = saturate((1.0 - abs(screen)) * 8.0);
     const float3 colour = uLastFrame.SampleLevel(uLastFrameSampler, screen * 0.5 + 0.5, 0.0).rgb;
     return float4(colour, inside.x * inside.y);
+}
+
+// The frame before's depth at `uv` (0 to 1 across its screen, as
+// LastFrameAt reads it), and in `place.w` that of a place in the world
+// there then (place: xyz, w 1): what was drawn there lay beyond the place
+// when the first is the larger. Both as the depth buffer holds them.
+float2 LastFrameDepthAt(float2 uv, float3 place)
+{
+    const float4 clip = mul(uLastFrameAt, float4(place, 1.0));
+    const float placeDepth = clip.w > 0.0 ? clip.z / clip.w * 0.5 + 0.5 : 0.0;
+    return float2(uLastFrameDepth.SampleLevel(uLastFrameDepthSampler, uv, 0.0).r, placeDepth);
+}
+
+// What the reflection probe saw looking `way` (any length) from where it was
+// taken: rgb, and a 1 where there is a probe, 0 where none. Looking down,
+// the nearest of the views round stands in: a probe has no view down.
+float4 ProbeAt(float3 way)
+{
+    if (uProbePlace.w < 0.5)
+    {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+    const float3 d = normalize(way);
+    const float3 a = abs(d);
+    float3 ahead;
+    float3 up = float3(0.0, 1.0, 0.0);
+    float face;
+    if (d.y > a.x && d.y > a.z)
+    {
+        ahead = float3(0.0, 1.0, 0.0);
+        up = float3(0.0, 0.0, 1.0);
+        face = 4.0;
+    }
+    else if (a.x > a.z)
+    {
+        ahead = float3(d.x > 0.0 ? 1.0 : -1.0, 0.0, 0.0);
+        face = d.x > 0.0 ? 0.0 : 1.0;
+    }
+    else
+    {
+        ahead = float3(0.0, 0.0, d.z > 0.0 ? 1.0 : -1.0);
+        face = d.z > 0.0 ? 2.0 : 3.0;
+    }
+    // As the face's camera saw it (LookAt: right = ahead x up).
+    const float3 right = normalize(cross(ahead, up));
+    const float3 trueUp = cross(right, ahead);
+    const float along = max(dot(d, ahead), 1e-3);
+    // Half a texel in from the face's edges, so its neighbours do not bleed.
+    const float inset = 0.5 / 256.0;
+    const float2 uv = clamp(float2(dot(d, right), dot(d, trueUp)) / along * 0.5 + 0.5, inset, 1.0 - inset);
+    const float2 cell = float2(face - 3.0 * floor(face / 3.0), floor(face / 3.0));
+    return float4(uProbe.SampleLevel(uProbeSampler, (cell + uv) / float2(3.0, 2.0), 0.0).rgb, 1.0);
 }
 
 // What a level mirror shows behind a pixel (Fragment.pixel): the scene's
@@ -410,48 +487,23 @@ struct Fragment
     // WeatheredAlbedo; `base` and `albedo` are without it. `light` is already
     // darker where wet, and the wet sheen is laid over with the haze.
     float weather;
+    // The mesh's own eight bytes (VertexLayout::dataOffset), each 0 to 1,
+    // blended between its corners: a terrain's layers, say. 0 for a mesh
+    // without them.
+    float4 data0;
+    float4 data1;
 };
 )";
 
 const char* const kMeshShaderTail = R"(
-// One of an impostor's pictures at a place on its card: its colour and
-// coverage, and in `facing` which way its surface faces there. `card` runs -1
-// to 1 across the card and up it. The picture was taken from one side and is
-// seen from another, so its texel is moved, by how near its surface is, to
-// where that surface is seen from here: the three pictures then show the same
-// spot. A moved texel stays in its own picture.
-float4 PictureAt(int which, float2 card, out float3 facing)
-{
-    const float4 place = uPicture[which * 3];
-    const float4 lies = uPicture[which * 3 + 1];
-    const float2 beside = uTexMode == 3 ? float2(0.5, 0.0) : float2(0.0, 0.5);
-    const float2 size = (float2(1.0, 1.0) - beside) / uPicture[2].y;
-    const float2 at = float2(dot(lies.xy, card), dot(lies.zw, card)) + 0.5;
-    const float4 surface = uTexture.Sample(uTextureSampler, place.xy + clamp(at, 0.012, 0.988) * size + beside);
-    facing = surface.xyz * 2.0 - 1.0;
-    // The depth here says where to look; the depth there says how right that
-    // was. Half way between the two is close where the surface is smooth and
-    // does not jump across an edge where it is not.
-    const float nearHere = surface.a * 2.0 - 1.0;
-    const float2 first = at + place.zw * nearHere;
-    const float nearThere =
-        uTexture.Sample(uTextureSampler, place.xy + clamp(first, 0.012, 0.988) * size + beside).a * 2.0 - 1.0;
-    const float2 moved = at + place.zw * ((nearHere + nearThere) * 0.5);
-    float4 texel = uTexture.Sample(uTextureSampler, place.xy + clamp(moved, 0.012, 0.988) * size);
-    // Off the picture's own edge there is nothing of it.
-    if (at.x < 0.0 || at.y < 0.0 || at.x > 1.0 || at.y > 1.0)
-    {
-        texel.a = 0.0;
-    }
-    return texel;
-}
-
 struct VertexIn
 {
     [[vk::location(0)]] float3 position : POSITION;
     [[vk::location(1)]] float3 normal : NORMAL;
     [[vk::location(2)]] float2 uv : TEXCOORD0;
     [[vk::location(3)]] float4 color : COLOR0;
+    [[vk::location(4)]] float4 data0 : COLOR1;
+    [[vk::location(5)]] float4 data1 : COLOR2;
 };
 
 struct Varyings
@@ -475,12 +527,16 @@ struct Varyings
     [[vk::location(9)]] float3 sun : TEXCOORD8;
     // How much snow lies at the corners (WeatherAt).
     [[vk::location(10)]] float weather : TEXCOORD9;
+    // The mesh's own bytes, 0 where it has none (uHasData).
+    [[vk::location(11)]] float4 data0 : TEXCOORD10;
+    [[vk::location(12)]] float4 data1 : TEXCOORD11;
 };
 
 Varyings VertexMain(VertexIn v)
 {
     float3 position = v.position;
 #ifdef DEKI_DISPLACE
+    gCornerColour = v.color;
     position = Displace(v.position, v.normal);
 #endif
     float4 clip = mul(uMvp, float4(position, 1.0));
@@ -493,6 +549,8 @@ Varyings VertexMain(VertexIn v)
     Varyings o;
     o.clip = clip;
     o.color = v.color;
+    o.data0 = uHasData != 0 ? v.data0 : float4(0.0, 0.0, 0.0, 0.0);
+    o.data1 = uHasData != 0 ? v.data1 : float4(0.0, 0.0, 0.0, 0.0);
     o.normal = mul((float3x3)uNormalMatrix, v.normal);
     o.position = mul(uModel, float4(position, 1.0)).xyz;
     o.light = float3(1.0, 1.0, 1.0);
@@ -561,43 +619,7 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
     {
         uv /= i.w;
     }
-    // An impostor's card: the three pictures round the line of sight, each
-    // counting for its share and only where it has the object, so one
-    // picture's gaps are filled from the others and the card's edge is the
-    // object's. `pictured` is which way the surface faces, in the object's
-    // own space, blended the same way.
-    float3 pictured = float3(0.0, 0.0, 0.0);
-    if (uTexMode >= 3)
-    {
-        const float2 card = uv * 2.0 - 1.0;
-        float3 facing0 = float3(0.0, 0.0, 0.0);
-        float3 facing1 = float3(0.0, 0.0, 0.0);
-        float3 facing2 = float3(0.0, 0.0, 0.0);
-        const float4 picture0 = PictureAt(0, card, facing0);
-        float4 picture1 = float4(0.0, 0.0, 0.0, 0.0);
-        float4 picture2 = float4(0.0, 0.0, 0.0, 0.0);
-        if (uPicture[5].x > 0.0)
-        {
-            picture1 = PictureAt(1, card, facing1);
-        }
-        if (uPicture[8].x > 0.0)
-        {
-            picture2 = PictureAt(2, card, facing2);
-        }
-        const float3 counts = float3(uPicture[2].x, uPicture[5].x, uPicture[8].x) *
-                              float3(picture0.a, picture1.a, picture2.a);
-        coverage = counts.x + counts.y + counts.z;
-        const float whole = max(coverage, 0.0001);
-        colour = float4((picture0.rgb * counts.x + picture1.rgb * counts.y + picture2.rgb * counts.z) / whole, 1.0);
-        // Turned as the object is: each pixel is lit as the mesh it is a
-        // picture of is, whatever the light and however the object is
-        // turned. Not made unit: it is the mesh's normals as they blend
-        // across a triangle, which is shorter between two corners, and a
-        // vertex lit mesh is that much dimmer there too.
-        pictured = mul((float3x3)uNormalMatrix,
-                       (facing0 * counts.x + facing1 * counts.y + facing2 * counts.z) / whole);
-    }
-    else if (uTexMode != 0)
+    if (uTexMode != 0)
     {
         float4 texel = uTexture.Sample(uTextureSampler, uv);
         coverage = texel.a;
@@ -646,11 +668,11 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
     {
         light = float3(1.0, 1.0, 1.0);
     }
-    else if (uTexMode >= 3 || uShading == 2)
+    else if (uShading == 2)
     {
-        // Per pixel: a picture from the surface it shows, a flat mesh from its face.
+        // Per pixel, from its face.
         float3 open, sun, shaded0, shaded1;
-        LightPieces(i.position, uTexMode >= 3 ? pictured : face, open, sun, shaded0, shaded1);
+        LightPieces(i.position, face, open, sun, shaded0, shaded1);
         const float2 reach = ShadowsAtUnder(clouds, shaded0, shaded1, i.position);
         light = min(open + sun * clouds + shaded0 * reach.x + shaded1 * reach.y, 2.0);
     }
@@ -675,19 +697,17 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
         light = min(light, 2.0);
     }
     // The weather on a lit surface: snow from the corners, the light already
-    // darker where wet and the sheen in the haze; for a picture or a flat
-    // face, all from the surface it shows, here. A shader with a Shade of
+    // darker where wet and the sheen in the haze; for a flat face, all from
+    // the face, here. A shader with a Shade of
     // its own lays the snow on its own colour (WeatheredAlbedo), so it is
     // not paid for twice: f.base and f.albedo are without it.
     float3 sheen = float3(0.0, 0.0, 0.0);
     float weather = i.weather;
     if (uWeathered != 0 && uShading != 0)
     {
-        if (uTexMode >= 3 || uShading == 2 || uHasNormals == 0)
+        if (uShading == 2 || uHasNormals == 0)
         {
-            const float3 shows = uTexMode >= 3 ? pictured : face;
-            const float showsLen = length(shows);
-            const float2 here = WeatherAt(showsLen > 0.0 ? shows / showsLen : float3(0.0, 1.0, 0.0), i.position);
+            const float2 here = WeatherAt(face, i.position);
             weather = here.x;
             sheen = uAmbient * here.y;
             light *= WetDarkening();
@@ -706,16 +726,14 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
     float vertexLen = length(i.normal);
     f.normal = (uShading == 2 || uHasNormals == 0 || vertexLen == 0.0) ? face : i.normal / vertexLen;
     // `face` is (0, 0, 1) where a mesh with normals has a corner without one.
-    if (uTexMode >= 3)
-    {
-        f.normal = pictured;
-    }
     f.light = light;
     f.shadow = shadow;
     f.position = i.position;
     f.pixel = i.clip.xy;
     f.clouds = clouds;
     f.weather = weather;
+    f.data0 = i.data0;
+    f.data1 = i.data1;
     const float4 shadedShows = Shade(f);
     const float3 shaded = shadedShows.rgb;
     // A material laid over what is drawn already shows as much of each
@@ -742,6 +760,11 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
     return float4(seen * opacity, opacity);
 }
 )";
+
+const char* MeshShaderHead()
+{
+    return kMeshShaderHead;
+}
 
 DekiRendering::ShaderUse MeshShaderUse()
 {
