@@ -840,6 +840,37 @@ float4 Shade(Fragment f)
     EXPECT_EQ(centre[2], 0);
 }
 
+// The shader's own switch (Material3D::shaderVariant) is written into its
+// program, all sixteen values each its own: 1 and 5 share their low two
+// bits, and still draw apart.
+TEST(GLBackend, EachShaderVariantIsItsOwnProgram)
+{
+    REQUIRE_GPU(gpu);
+    const DekiRendering::ShaderAsset shader = Shader(R"(
+float4 Shade(Fragment f)
+{
+    return float4(float(uVariant & 3) / 3.0, float(uVariant >> 2) / 3.0, 0.0, 1.0);
+}
+)");
+    Cube cube = MakeCube();
+    Material3D material;
+    material.shading = ShadingModel::VertexLit;
+    material.shader = &shader;
+    const size_t centre = static_cast<size_t>(kSize / 2) * kSize + kSize / 2;
+    int seen[2][3];
+    const uint8_t variants[2] = {1, 5};
+    for (int i = 0; i < 2; ++i)
+    {
+        material.shaderVariant = variants[i];
+        const auto fb = Draw(*gpu.backend, cube.mesh, material, CornerView(0.3f), Deki::ColorFormat::ARGB8888, {});
+        ReadPixel(fb, Deki::ColorFormat::ARGB8888, centre, seen[i]);
+    }
+    EXPECT_NEAR(seen[0][0], 85, 1);
+    EXPECT_EQ(seen[0][1], 0);
+    EXPECT_NEAR(seen[1][0], 85, 1);
+    EXPECT_NEAR(seen[1][1], 85, 1);
+}
+
 // The scene's haze lays over a mesh by its distance from the eye, half of
 // it at the distance the density gives half to; a material that is not
 // hazed (a sky) and a scene without haze draw as before.

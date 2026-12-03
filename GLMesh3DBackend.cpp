@@ -318,10 +318,10 @@ public:
                    (cloudShade ? 1u : 0u) << 9 | static_cast<uint32_t>(weathered & 3u) << 10 |
                    (laidOver ? 1u : 0u) << 12 | static_cast<uint32_t>(own & 3u) << 13 | (affine ? 1u : 0u) << 15 |
                    (mirror ? 1u : 0u) << 16 | (graded ? 1u : 0u) << 17 | (casting ? 1u : 0u) << 18 |
-                   (hasData ? 1u : 0u) << 19 | UseBits() << 20;
+                   (hasData ? 1u : 0u) << 19 | static_cast<uint32_t>(own >> 2 & 3u) << 20 | UseBits() << 22;
         }
 
-        /// 12 bits of the use's name, 0 for the meshes' own: a shader has
+        /// 10 bits of the use's name, 0 for the meshes' own: a shader has
         /// one or two uses, so two of them never share these.
         uint32_t UseBits() const
         {
@@ -330,7 +330,7 @@ public:
             {
                 hash = hash * 31u + static_cast<uint8_t>(*c);
             }
-            return use[0] ? (hash % 4095u) + 1u : 0u;
+            return use[0] ? (hash % 1023u) + 1u : 0u;
         }
     };
 
@@ -1758,7 +1758,7 @@ void GLMesh3DBackend::DrawShadowCaster(int slot, const Mesh3D& mesh, const Mater
         variant.texMode = material.alphaTest ? static_cast<uint8_t>(TexModeOf(material)) : 0;
         variant.casting = true;
         // Only a shader of the material's own reads it.
-        variant.own = material.shader ? static_cast<uint8_t>(material.shaderVariant & 3u) : 0;
+        variant.own = material.shader ? static_cast<uint8_t>(material.shaderVariant & 15u) : 0;
         variant.SetUse(material.shader ? material.shaderUse : nullptr);
         const GLDevice::Program& program = m_Device.ProgramFor(material.shader, variant);
         const GLDevice::Uniforms& u = program.u;
@@ -2470,7 +2470,7 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
         variant.texMode = static_cast<uint8_t>(TexModeOf(material));
         variant.laidOver = material.opacity < 1.0f;
         // Only a shader of the material's own reads it.
-        variant.own = material.shader ? static_cast<uint8_t>(material.shaderVariant & 3u) : 0;
+        variant.own = material.shader ? static_cast<uint8_t>(material.shaderVariant & 15u) : 0;
         // A material no shadow falls on gets the program made for a frame without any.
         // 3: the sun's near map and its far one (RasterConfig::farShadow).
         variant.shadowMaps = !material.shadowed      ? 0

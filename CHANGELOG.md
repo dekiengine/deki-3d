@@ -247,6 +247,10 @@ alongside one that has them.
   position stays for a shader that reads shadows at its corners. Varyings
   are packed so a corner hands on no more than before: `uvw` carries `w`,
   `sun` carries the weather.
+- **A shader's own switch goes to 15**: `Material3D::shaderVariant` (read
+  as `uVariant`, written into the program) takes 0 to 15, not 0 to 3, so a
+  shader can fold more than one choice into it, as deki-terrain's water
+  does with its part and what it reflects.
 - **Map 2 read only for a light that casts into it**: with the sun's far
   map (`uShadowMaps` 3) map 2 is the far one, which `ShadowAt` reads for map
   1, so the second light's part of the mesh use (`shaded1`) is now only in a

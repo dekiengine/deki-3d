@@ -202,7 +202,7 @@ struct Material3D
     const DekiRendering::ShaderAsset* shader = nullptr;
     Deki::Vector3 shaderParams;
     uint32_t shaderColor = 0xFFFFFFFFu;  // 0xAABBGGRR
-    // A switch of the shader's own, 0 to 3, which it reads as uVariant. It
+    // A switch of the shader's own, 0 to 15, which it reads as uVariant. It
     // is written into the program made for the material, so the way a
     // shader takes for one value costs nothing for another: on a small GPU
     // a branch on a uniform carries the code of both ways.

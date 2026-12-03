@@ -72,7 +72,7 @@ uniform int uAlphaTest;          // discard the texels the texture calls holes
 uniform float4 uTint;
 uniform float uOpacity;          // 1 solid; below 1, how much shows of a material laid over what is drawn already
 uniform int uLaidOver;           // the material is laid over (uOpacity below 1), written into the program: Shade's alpha counts
-uniform int uVariant;            // the material's own switch (Material3D::shaderVariant, 0 to 3), written into the program
+uniform int uVariant;            // the material's own switch (Material3D::shaderVariant, 0 to 15), written into the program
 uniform int uTextures;           // which of uTexture1 to uTexture6 the material gives: bit 0 uTexture1; bit 6 uTextureArray
 // The scene's haze (Mesh3D.h's Haze3D): its colour away from the sun (rgb)
 // and how much a unit of distance thickens it (a, 0 for none); its colour
