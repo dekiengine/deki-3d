@@ -355,6 +355,12 @@ struct Mesh3D
     // a GPU backend can keep its upload. 0: not tracked, uploaded each draw.
     uint32_t revision = 0;
 
+    // Small things standing on the ground (a Placement's trees and rocks): a
+    // shadow map with a wide bias draws them nearer the light (ShadowMap::lift)
+    // so they still shade the ground round them. Never the ground itself,
+    // which would then shadow itself.
+    bool standsOnGround = false;
+
     const void* VertexAt(uint32_t index) const
     {
         return static_cast<const uint8_t*>(vertices) + static_cast<size_t>(index) * layout.stride;

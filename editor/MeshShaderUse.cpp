@@ -46,7 +46,7 @@ uniform float4x4 uShadowMatrix0;
 uniform float4x4 uShadowMatrix1;
 uniform float2 uShadowBias;
 uniform int uShading;            // ShadingModel: 0 unlit, 1 vertex lit, 2 flat
-uniform int uShadowMaps;         // how many shadow maps the lights cast into this frame, 0 for none
+uniform int uShadowMaps;         // how many shadow maps the lights cast into this frame, 0 for none; 3 for the sun's and its far map
 uniform int uHasNormals;
 uniform int uHasData;            // the mesh has bytes of its own (VertexLayout::dataOffset), written into the program
 uniform int uAffine;             // texturing without perspective correction
@@ -174,11 +174,17 @@ Texture2D uProbe;
 SamplerState uProbeSampler;
 SamplerState uTextureArraySampler;
 
+// Where the sun's near map gives way to its far one (uShadowMaps 3): over
+// the last this share of it the two are blended, so no line shows.
+static const float kFarShadowBlend = 0.08;
+
 // How much of shadow map `map`'s light (1 or 2) reaches `position`: 0 in its
 // shadow, 1 in its light, between at a shadow's edge (the depth compare
-// filtered over the four nearest texels). Outside the map, all of it.
-float ShadowAt(int map, float3 position)
+// filtered over the four nearest texels). Outside the map, all of it. In
+// `edge`, how far inside the map it is, 0 to 0.5 of it across; under 0 off it.
+float ShadowIn(int map, float3 position, out float edge)
 {
+    edge = -1.0;
     const float4 p = mul(map == 1 ? uShadowMatrix0 : uShadowMatrix1, float4(position, 1.0));
     if (p.w <= 0.0)
     {
@@ -187,12 +193,29 @@ float ShadowAt(int map, float3 position)
     const float3 ndc = p.xyz / p.w;
     const float2 uv = ndc.xy * 0.5 + 0.5;
     const float depth = ndc.z * 0.5 + 0.5 - (map == 1 ? uShadowBias.x : uShadowBias.y);
-    if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0 || depth >= 1.0)
+    edge = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
+    if (edge < 0.0 || depth >= 1.0)
     {
         return 1.0;
     }
     return map == 1 ? uShadowMap0.SampleCmpLevelZero(uShadowMap0Sampler, uv, depth)
                     : uShadowMap1.SampleCmpLevelZero(uShadowMap1Sampler, uv, depth);
+}
+
+// How much of shadow map `map`'s light (1 or 2) reaches `position`. With the
+// sun's far map (uShadowMaps 3), map 1 reads it past its own edge: a pixel
+// reads one map, two only in the band where they blend.
+float ShadowAt(int map, float3 position)
+{
+    float edge;
+    const float close = ShadowIn(map, position, edge);
+    if (uShadowMaps == 3 && map == 1 && edge < kFarShadowBlend)
+    {
+        float farEdge;
+        const float wide = ShadowIn(2, position, farEdge);
+        return lerp(wide, close, saturate(edge / kFarShadowBlend));
+    }
+    return close;
 }
 
 // How much of the directional lights' light the clouds let through at

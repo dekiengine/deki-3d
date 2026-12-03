@@ -101,6 +101,10 @@ constexpr float kPi = 3.14159265358979323846f;
 // How far from the camera, in metres, the sun's shadows reach in a world
 // wider than this: past it nothing casts them, and nearer they stay sharp.
 constexpr float kShadowReach = 150.0f;
+// And how far its far map reaches past that, coarser: trees and hills far
+// off cast shadows too, for one map drawn when the camera crosses a line a
+// quarter of this apart and one more read for a pixel only past the first.
+constexpr float kFarShadowReach = 600.0f;
 
 // A stand-in starts to come in over its mesh while the mesh is this much
 // larger than the size it gives way at.
@@ -820,46 +824,8 @@ void Mesh3DPass::PlanShadows(const Deki::Object* sceneObject)
         if (light.kind == Light3D::Kind::Directional && radius > kShadowReach)
         {
             // A world wider than kShadowReach: the map covers the ground
-            // round the camera, so its shadows stay sharp, centred on a grid
-            // so it is drawn again only when the camera crosses a line. It
-            // goes as deep as the casters that can shade that ground: none
-            // higher than the highest, none further than it reaches.
-            const float step = kShadowReach * 0.25f;
-            const Deki::Vector3 middle(std::round(m_Eye.x / step) * step, std::round(m_Eye.y / step) * step,
-                                       std::round(m_Eye.z / step) * step);
-            float nearest = 1e30f, farthest = -1e30f;
-            for (int corner = 0; corner < 8; ++corner)
-            {
-                const Deki::Vector3 p((corner & 1) ? hi.x : lo.x, (corner & 2) ? hi.y : lo.y,
-                                      (corner & 4) ? hi.z : lo.z);
-                const float along = (p - middle).Dot(dir);
-                nearest = std::min(nearest, along);
-                farthest = std::max(farthest, along);
-            }
-            const float rise = std::max(-dir.y, 0.05f);
-            nearest = std::max(nearest, -(hi.y - middle.y + kShadowReach) / rise) - 1.0f;
-            farthest = std::min(farthest, kShadowReach) + 1.0f;
-            biasScale = 3.0f * kShadowReach / (farthest - nearest);
-            const float moved = (middle - last.centre).Length() + std::fabs(kShadowReach - last.radius) +
-                                std::fabs(nearest - last.nearest) + std::fabs(farthest - last.farthest);
-            if (last.valid && dir.Dot(last.direction) > 0.99999f && moved <= 1e-3f)
-            {
-                map.viewProjection = last.viewProjection;
-            }
-            else
-            {
-                const Deki::Vector3 eye = middle + dir * (nearest - 0.5f);
-                map.viewProjection = Mul(
-                    Ortho(-kShadowReach, kShadowReach, -kShadowReach, kShadowReach, 0.5f, farthest - nearest + 0.5f),
-                    LookAt(eye, middle, up));
-                last.valid = true;
-                last.direction = dir;
-                last.centre = middle;
-                last.radius = kShadowReach;
-                last.nearest = nearest;
-                last.farthest = farthest;
-                last.viewProjection = map.viewProjection;
-            }
+            // round the camera, so its shadows stay sharp.
+            biasScale = PlaceSunMap(kShadowReach, dir, up, lo, hi, last, map);
         }
         else if (light.kind == Light3D::Kind::Directional)
         {
@@ -899,8 +865,76 @@ void Mesh3DPass::PlanShadows(const Deki::Object* sceneObject)
         }
         map.resolution = static_cast<int>(shadowLight.resolution);
         map.bias = shadowLight.bias * biasScale;
+        map.lift = 0.0f;
         light.shadow = m_Config.shadowCount++;
     }
+
+    // A wide world's sun alone: its far map in the slot left over, so trees
+    // and hills past kShadowReach cast shadows too, a blur of a metre or
+    // two a texel. Drawn again only when the camera crosses a line a
+    // quarter of its reach apart, or the sun turns.
+    m_Config.farShadow = false;
+    const ShadowLight& sun = m_ShadowLights.front();
+    if (m_Config.shadowCount == 1 && radius > kShadowReach &&
+        m_Config.lights[sun.light].kind == Light3D::Kind::Directional)
+    {
+        const Deki::Vector3 dir = m_Config.lights[sun.light].direction.Normalized();
+        const Deki::Vector3 up =
+            std::fabs(dir.y) > 0.99f ? Deki::Vector3(0.0f, 0.0f, 1.0f) : Deki::Vector3(0.0f, 1.0f, 0.0f);
+        ShadowMap& far = m_Config.shadows[1];
+        const float biasScale = PlaceSunMap(kFarShadowReach, dir, up, lo, hi, m_ShadowViews[1], far);
+        far.resolution = static_cast<int>(sun.resolution);
+        far.bias = sun.bias * biasScale;
+        // The bias grows with the reach: what is past the near map's, things
+        // on the ground cast from nearer the sun.
+        far.lift = far.bias * (1.0f - kShadowReach / kFarShadowReach);
+        m_Config.shadowCount = 2;
+        m_Config.farShadow = true;
+    }
+}
+
+float Mesh3DPass::PlaceSunMap(float reach, const Deki::Vector3& dir, const Deki::Vector3& up, const Deki::Vector3& lo,
+                              const Deki::Vector3& hi, ShadowView& last, ShadowMap& map)
+{
+    // Centred on a grid so it is drawn again only when the camera crosses a
+    // line. It goes as deep as the casters that can shade that ground: none
+    // higher than the highest, none further than it reaches.
+    const float step = reach * 0.25f;
+    const Deki::Vector3 middle(std::round(m_Eye.x / step) * step, std::round(m_Eye.y / step) * step,
+                               std::round(m_Eye.z / step) * step);
+    float nearest = 1e30f, farthest = -1e30f;
+    for (int corner = 0; corner < 8; ++corner)
+    {
+        const Deki::Vector3 p((corner & 1) ? hi.x : lo.x, (corner & 2) ? hi.y : lo.y, (corner & 4) ? hi.z : lo.z);
+        const float along = (p - middle).Dot(dir);
+        nearest = std::min(nearest, along);
+        farthest = std::max(farthest, along);
+    }
+    const float rise = std::max(-dir.y, 0.05f);
+    nearest = std::max(nearest, -(hi.y - middle.y + reach) / rise) - 1.0f;
+    farthest = std::min(farthest, reach) + 1.0f;
+    const float moved = (middle - last.centre).Length() + std::fabs(reach - last.radius) +
+                        std::fabs(nearest - last.nearest) + std::fabs(farthest - last.farthest);
+    if (last.valid && dir.Dot(last.direction) > 0.99999f && moved <= 1e-3f)
+    {
+        map.viewProjection = last.viewProjection;
+    }
+    else
+    {
+        const Deki::Vector3 eye = middle + dir * (nearest - 0.5f);
+        map.viewProjection =
+            Mul(Ortho(-reach, reach, -reach, reach, 0.5f, farthest - nearest + 0.5f), LookAt(eye, middle, up));
+        last.valid = true;
+        last.direction = dir;
+        last.centre = middle;
+        last.radius = reach;
+        last.nearest = nearest;
+        last.farthest = farthest;
+        last.viewProjection = map.viewProjection;
+    }
+    // The bias as a share of the map's depth: as far, in the world, as it
+    // pushed a map holding every caster as wide as this one.
+    return 3.0f * reach / (farthest - nearest);
 }
 
 void Mesh3DPass::DrawShadows()
@@ -933,6 +967,7 @@ void Mesh3DPass::DrawShadows()
             view.eye = InObjectSpace(caster.object, m_Eye);
             view.pixelsAtOne = m_PixelsAtOne;
             view.shadow = true;
+            view.farShadow = m_Config.farShadow && slot == 1;
             constexpr float kFinest = 1e6f;
             return caster.mesh->ResolveSeen(view, kFinest);
         };
@@ -1544,13 +1579,18 @@ float Mesh3DPass::PixelsAcross(const Mesh3D& mesh, const Deki::Mat4& model, floa
 void Mesh3DPass::StillShadow(const MeshComponent& mesh)
 {
     // Its still shape: without the shader that moves it, the shadow map's key
-    // stays the same frame to frame and the map is kept.
+    // stays the same frame to frame and the map is kept. A program of a
+    // shader's own (shaderUse) is kept: it lays the shape out, as an
+    // impostor's cards, every corner of which arrives at its object's
+    // middle, and without it there is nothing to cast.
     if (mesh.stillShadow)
     {
         for (Material3D& material : m_Materials)
         {
-            material.shader = nullptr;
-            material.shaderUse = nullptr;
+            if (!material.shaderUse)
+            {
+                material.shader = nullptr;
+            }
         }
     }
 }
@@ -1584,6 +1624,8 @@ void Mesh3DPass::BuildMaterials(const MeshComponent& mesh, ShadingModel shading)
 
     // The component's shader draws every material, where a GPU draws them;
     // without one, a material a mesh source gave a shader of its own keeps it.
+    // One drawn as a package's own program (shaderUse: an impostor's cards)
+    // keeps its own values too: they are the program's, not the component's.
     const DekiRendering::ShaderAsset* shader = mesh.shader.HasGuid() ? mesh.shader.Get() : nullptr;
     const uint32_t shaderColor = mesh.shaderColor.ToABGR8888();
     for (Material3D& material : m_Materials)
@@ -1591,9 +1633,12 @@ void Mesh3DPass::BuildMaterials(const MeshComponent& mesh, ShadingModel shading)
         material.tint = MultiplyTint(material.tint, componentTint);
         material.shading = shading;
         material.doubleSided = material.doubleSided || mesh.doubleSided;
-        material.shader = shader ? shader : material.shader;
-        material.shaderParams = mesh.shaderParams;
-        material.shaderColor = shaderColor;
+        if (shader || !material.shaderUse)
+        {
+            material.shader = shader ? shader : material.shader;
+            material.shaderParams = mesh.shaderParams;
+            material.shaderColor = shaderColor;
+        }
     }
 }
 

@@ -71,7 +71,9 @@ public:
     /// the shadow map. For a mesh whose shader only moves it a little with
     /// the time (swaying trees): its moving shadow would have the shadow map
     /// drawn again every frame, everything in it, where a still one is drawn
-    /// once and kept. Set by the component that makes the mesh; not saved.
+    /// once and kept. A material drawn with a program of its shader's own
+    /// (shaderUse, an impostor's cards) keeps it. Set by the component that
+    /// makes the mesh; not saved.
     bool stillShadow = false;
 
     /// Drawn in the scene's mirror image (a mirror's, such as water's). Off

@@ -29,6 +29,9 @@ struct MeshView
     /// Drawn into a light's shadow map: a mesh may give a cheaper shape
     /// with the same outline, as only its shadow shows.
     bool shadow = false;
+    /// Drawn into the sun's far shadow map, a texel a metre or more across:
+    /// a mesh may give its cheapest shape, as only a blur of its shadow shows.
+    bool farShadow = false;
     /// Drawn into the scene's mirror image (MeshComponent's mirrorsScene),
     /// at half the frame's size: a mesh may give a cheaper shape.
     bool mirror = false;

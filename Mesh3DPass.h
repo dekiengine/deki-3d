@@ -103,8 +103,9 @@ private:
     int m_ProbeFacesLeft = 0;
     uint32_t m_ProbeBegun = 0;
     bool m_ProbeWhole = false;
-    /// The materials just built (BuildMaterials) without their shaders, for
-    /// a mesh that casts its shadow from its still shape (stillShadow).
+    /// The materials just built (BuildMaterials) without the shaders that
+    /// move them (not a program of the shader's own, shaderUse), for a mesh
+    /// that casts its shadow from its still shape (stillShadow).
     void StillShadow(const MeshComponent& mesh);
     /// The materials `mesh` draws with, in m_Materials: its asset's, with the
     /// component's settings over them, in `shading`.
@@ -187,6 +188,11 @@ private:
         Deki::Mat4 viewProjection;
     };
     ShadowView m_ShadowViews[RasterConfig::kMaxShadows];
+    /// Places `map`, the sun's (towards `dir`) over the ground within `reach`
+    /// of the eye, from casters in the box `lo` to `hi`: as `last` was while
+    /// neither has moved. Returns how much to scale its light's bias.
+    float PlaceSunMap(float reach, const Deki::Vector3& dir, const Deki::Vector3& up, const Deki::Vector3& lo,
+                      const Deki::Vector3& hi, ShadowView& last, ShadowMap& map);
     // The batch's backdrops (MeshSourceComponent::IsBackdrop), drawn when it
     // ends. Kept across frames so their storage is reused; m_BackdropCount
     // are this batch's.

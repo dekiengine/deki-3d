@@ -11,6 +11,18 @@ alongside one that has them.
 ## Unreleased
 
 ### Added
+- **Far shadows**: in a world wider than 150 m the sun has a second map
+  beside its near one, 600 m round the camera, so a mountain or a forest
+  far off shades the ground under it too. A mesh within 150 m reads the
+  near map and blends into the far one at its edge; past it, the far one.
+  Casters draw into it with their cheapest look (`MeshView::farShadow`): a
+  Placement's far models or impostor cards, not its whole trees. It is
+  drawn again only when its own grid line is crossed or the sun turns.
+  Its bias grows with its reach, to 3.6 m, which would lift a tree out of
+  its own shadow: a mesh standing on the ground (`Mesh3D::standsOnGround`,
+  a Placement's) is drawn into it nearer the sun by what is past the near
+  map's bias (`ShadowMap::lift`), and shades the ground round it as near.
+  The ground keeps the whole bias, so it does not shadow itself.
 - **Programs linked on threads of their own**: where the platform gives a
   context to compile in on another thread (deki-rendering's
   `GLContext::StartWorker`; the RG40XX H does), up to three threads link
@@ -283,6 +295,19 @@ alongside one that has them.
   key shifted the shader's revision by only 8 bits, and the variant's bits
   (two shadow maps, cloud shade, weather) fell on it. A sky over wet ground
   drew nothing.
+- A material with a program of its own (a package's, named by its
+  `shaderUse`) took the Mesh's shader values over its own: a Placement's
+  impostor cards were drawn with the wind's sway values in place of their
+  pictures' grid, and showed garbage. Only a material drawn with the Mesh's
+  own shader takes them now.
+- A material with a program of its own cast its shadow without that
+  program's own values and variant: an impostor card read a grid of no
+  pictures and cast nothing. It casts as it is drawn now.
+- A Mesh casting from its still shape (`stillShadow`, a swaying
+  Placement's) lost every material's shader in its shadow, a program of the
+  shader's own too: an impostor card, every corner of which arrives at its
+  tree's middle, cast nothing. Only the shader that moves it is left out
+  now.
 
 ## 0.40.0
 

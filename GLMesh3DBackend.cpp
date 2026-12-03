@@ -1730,7 +1730,14 @@ void GLMesh3DBackend::DrawShadowCaster(int slot, const Mesh3D& mesh, const Mater
 
     m_Device.Use();
     m_Device.BindMesh(mesh);
-    const Deki::Mat4 mvp = Mul(map.viewProjection, model);
+    Deki::Mat4 mvp = Mul(map.viewProjection, model);
+    // Things on the ground nearer the light by the map's lift: their depth,
+    // not where they fall (a light without perspective).
+    const float lift = mesh.standsOnGround ? map.lift : 0.0f;
+    for (int c = 0; c < 4 && lift > 0.0f; ++c)
+    {
+        mvp.m[c][2] -= 2.0f * lift * mvp.m[c][3];
+    }
     for (uint16_t s = 0; s < mesh.submeshCount; ++s)
     {
         const Submesh3D& sub = mesh.submeshes[s];
@@ -1750,6 +1757,8 @@ void GLMesh3DBackend::DrawShadowCaster(int slot, const Mesh3D& mesh, const Mater
         variant.hasData = mesh.layout.HasData();
         variant.texMode = material.alphaTest ? static_cast<uint8_t>(TexModeOf(material)) : 0;
         variant.casting = true;
+        // Only a shader of the material's own reads it.
+        variant.own = material.shader ? static_cast<uint8_t>(material.shaderVariant & 3u) : 0;
         variant.SetUse(material.shader ? material.shaderUse : nullptr);
         const GLDevice::Program& program = m_Device.ProgramFor(material.shader, variant);
         const GLDevice::Uniforms& u = program.u;
@@ -1778,6 +1787,13 @@ void GLMesh3DBackend::DrawShadowCaster(int slot, const Mesh3D& mesh, const Mater
         gl.Uniform4f(u.wind, m_Config.wind.towardX, m_Config.wind.towardZ, m_Config.wind.movedX, m_Config.wind.movedZ);
         gl.Uniform1i(u.texture, 0);
         gl.Uniform3f(u.params, material.shaderParams.x, material.shaderParams.y, material.shaderParams.z);
+        // A shader's own values, as when it is drawn: an impostor's card
+        // reads its pictures' grid from them.
+        SetTint(gl, u.color, material.shaderColor);
+        // The map's bias, in x, less the lift the caster has had: a shader
+        // may stand its caster nearer the light by as much (an impostor's
+        // card does).
+        gl.Uniform2f(u.shadowBias, map.bias - lift, map.bias - lift);
         gl.Uniform1i(u.alphaTest, material.alphaTest ? 1 : 0);
         gl.Uniform1f(u.opacity, 1.0f);
         gl.Uniform1i(u.hazed, 0);  // a shadow is depth alone
@@ -2456,8 +2472,10 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
         // Only a shader of the material's own reads it.
         variant.own = material.shader ? static_cast<uint8_t>(material.shaderVariant & 3u) : 0;
         // A material no shadow falls on gets the program made for a frame without any.
-        variant.shadowMaps =
-            material.shadowed ? static_cast<uint8_t>(std::min(std::max(m_Config.shadowCount, 0), 2)) : 0;
+        // 3: the sun's near map and its far one (RasterConfig::farShadow).
+        variant.shadowMaps = !material.shadowed      ? 0
+                             : m_Config.farShadow ? 3
+                                                  : static_cast<uint8_t>(std::min(std::max(m_Config.shadowCount, 0), 2));
         const CloudShade3D& clouds = m_Config.clouds;
         variant.cloudShade = material.shadowed && clouds.map && clouds.map->Valid() && clouds.perMetre > 0.0f;
         const Weather3D& weather = m_Config.weather;
@@ -2496,7 +2514,7 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
             gl.Uniform1i(u.shadowMap0, 1);
             gl.Uniform1i(u.shadowMap1, 2);
             // Written into a variant's text; set for a program made without one.
-            gl.Uniform1i(u.shadowMaps, m_Config.shadowCount);
+            gl.Uniform1i(u.shadowMaps, m_Config.farShadow ? 3 : m_Config.shadowCount);
             gl.UniformMatrix4fv(u.shadowMatrix0, 1, gl::kTrue, &m_Config.shadows[0].viewProjection.m[0][0]);
             gl.UniformMatrix4fv(u.shadowMatrix1, 1, gl::kTrue, &m_Config.shadows[1].viewProjection.m[0][0]);
             gl.Uniform2f(u.shadowBias, m_Config.shadows[0].bias, m_Config.shadows[1].bias);

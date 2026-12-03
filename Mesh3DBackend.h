@@ -50,6 +50,11 @@ struct ShadowMap
     Deki::Mat4 viewProjection;  // world to the light's clip space
     int resolution = 1024;      // pixels on each side
     float bias = 0.002f;        // depth pushed back, against a surface shadowing itself
+    // Of the depth, how much nearer the light a mesh standing on the ground
+    // is drawn (Mesh3D::standsOnGround): the share of the bias a map as wide
+    // as the sun's near one would not have, so a tree still shades the
+    // ground round it in the sun's far map. 0 for any other map.
+    float lift = 0.0f;
 };
 
 /// The light reaching a surface at `position` facing `normal` (unit), world
@@ -135,6 +140,9 @@ struct RasterConfig
     static constexpr int kMaxShadows = 2;
     ShadowMap shadows[kMaxShadows];
     int shadowCount = 0;
+    /// shadows[1] is the far map of shadows[0]'s light, no light's own: read
+    /// where a point is past shadows[0] (Mesh3DPass, in a wide world).
+    bool farShadow = false;
 
     /// The scene's haze, and where the eye is, in the world, to measure it
     /// from. The GPU only; Mesh3DPass sets the scene's.
