@@ -228,6 +228,14 @@ alongside one that has them.
   impostor's picture comes in this way.
 
 ### Changed
+- **The mesh shader's colours in 16 bits**: the colour, light, normal,
+  shadow and cloud shade a mesh's pixel works with are `half` (deki-editor's
+  compiler makes them OpenGL ES `mediump`), as are the varyings that carry
+  them; positions, distances and texture coordinates stay `float`. A
+  Fragment's `albedo`, `light`, `normal`, `shadow` and `clouds` are `half`
+  now, and `SnowLevel`, `SnowOn` and `WeatheredAlbedo` take `half` too. On a
+  Mali-G31 the built-in program needs fewer registers (58 to 51) and the
+  terrain's no longer spills them.
 - **Ground drawn after what stands on it**: a mesh whose source says it is
   ground (`MeshSourceComponent::IsGround`, a terrain's) waits until the
   batch's other solid meshes are drawn, then goes before the backdrops. A

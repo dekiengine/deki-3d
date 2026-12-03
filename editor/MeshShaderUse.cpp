@@ -16,6 +16,13 @@
 //                                                     would draw, and why
 // and LightAt(position, normal), the scene's light at a world position,
 // shadows and all, for a Shade that lights per pixel.
+//
+// Colours, light, normals and shares (0 to a few) are half: what OpenGL ES
+// calls mediump, 16-bit on a GPU that has it, where it runs at twice the
+// rate and holds twice as many values (a Mali's). Places, distances, uvs and
+// time stay float: a half counts to about 3 digits, so a place 100 metres
+// off would be 6 centimetres out. Fragment's fields are so, and a Shade that
+// does its sums in half (half3, half(x)) gets the same.
 
 #include "MeshShaderUse.h"
 
@@ -368,6 +375,30 @@ float3 WeatheredAlbedo(float3 albedo, float level)
     return SnowOn(albedo, level, saturate(dot(albedo, float3(0.75, 1.5, 0.25))));
 }
 
+// The same three in half, for a pixel's colour in half (Fragment).
+half SnowLevel(half3 normal)
+{
+    return uWeathered < 2 ? half(-8.0) : (normal.y - half(1.0) + half(0.5 * uWeather.y)) * half(8.0);
+}
+
+half3 SnowOn(half3 albedo, half level, half grain)
+{
+    if (uWeathered < 2)
+    {
+        return albedo;
+    }
+    return lerp(albedo, half3(uSnowWhite), saturate(level + grain * half(1.6) - half(0.8)) * half(uWeather.w));
+}
+
+half3 WeatheredAlbedo(half3 albedo, half level)
+{
+    if (uWeathered < 2)
+    {
+        return albedo;
+    }
+    return SnowOn(albedo, level, saturate(dot(albedo, half3(0.75, 1.5, 0.25))));
+}
+
 // The light reaching a surface at `position` facing `normal` (unit), world
 // space, before shadows and the clouds' shade: the ambient, plus each light
 // by how near it is and how much the surface faces it (Mesh3DBackend.cpp's
@@ -488,33 +519,34 @@ float3 LightAt(float3 position, float3 normal)
     return Shadowed(open, shaded0, shaded1, position);
 }
 
-// What a shader's Shade() is given for each pixel.
+// What a shader's Shade() is given for each pixel: colours, light and
+// shares in half, places in float.
 struct Fragment
 {
-    float4 base;      // what the shading model draws: albedo times the light
-    float4 albedo;    // before the light: the texel, or vertex colour times tint
+    half4 base;       // what the shading model draws: albedo times the light
+    half4 albedo;     // before the light: the texel, or vertex colour times tint
     float2 uv;
-    float3 normal;    // world space: the vertex normal, or the face's when flat
-    float3 light;     // the shading model's light per channel, 0 to 2 (1 the colour as it is)
+    half3 normal;     // world space: the vertex normal, or the face's when flat
+    half3 light;      // the shading model's light per channel, 0 to 2 (1 the colour as it is)
     // Vertex lit: how much of shadow map 1's and 2's light reaches this pixel
     // (uLightCone's z says which light casts into which), the clouds' shade
     // in for a directional light's, 1 where none is blocked. A Shade that lights a light again per pixel shadows it with
     // this, rather than reading the map a second time. 1 lit any other way.
-    float2 shadow;
+    half2 shadow;
     float3 position;  // world space
     float2 pixel;     // window position, bottom left (0, 0)
     // How much of the directional lights' light the clouds let through here
     // (CloudShadeAt): 1 without cloud shade. `light` has it in.
-    float clouds;
+    half clouds;
     // How much snow lies here (WeatherAt): a Shade lays it on its colour with
     // WeatheredAlbedo; `base` and `albedo` are without it. `light` is already
     // darker where wet, and the wet sheen is laid over with the haze.
-    float weather;
+    half weather;
     // The mesh's own eight bytes (VertexLayout::dataOffset), each 0 to 1,
     // blended between its corners: a terrain's layers, say. 0 for a mesh
     // without them.
-    float4 data0;
-    float4 data1;
+    half4 data0;
+    half4 data1;
 };
 )";
 
@@ -529,30 +561,33 @@ struct VertexIn
     [[vk::location(5)]] float4 data1 : COLOR2;
 };
 
+// What a corner hands its pixels: places in float, colours, light and
+// shares in half, which a GPU with 16-bit arithmetic also blends across a
+// triangle at twice the rate.
 struct Varyings
 {
     float4 clip : SV_Position;
-    [[vk::location(0)]] float4 color : COLOR0;
-    [[vk::location(1)]] float3 light : TEXCOORD0;
+    [[vk::location(0)]] half4 color : COLOR0;
+    [[vk::location(1)]] half3 light : TEXCOORD0;
     [[vk::location(2)]] float2 uvw : TEXCOORD1;
     [[vk::location(3)]] float w : TEXCOORD2;
     [[vk::location(4)]] float3 position : TEXCOORD3;  // world space
-    [[vk::location(5)]] float3 normal : TEXCOORD4;
+    [[vk::location(5)]] half3 normal : TEXCOORD4;
     // A vertex lit mesh's light from each shadow map's light, shadowed per
     // pixel; `light` holds the rest.
-    [[vk::location(6)]] float3 shaded0 : TEXCOORD5;
-    [[vk::location(7)]] float3 shaded1 : TEXCOORD6;
+    [[vk::location(6)]] half3 shaded0 : TEXCOORD5;
+    [[vk::location(7)]] half3 shaded1 : TEXCOORD6;
     // The haze between the eye and the vertex: its colour times how much of
     // it there is (rgb), and how much (a).
-    [[vk::location(8)]] float4 haze : TEXCOORD7;
+    [[vk::location(8)]] half4 haze : TEXCOORD7;
     // A vertex lit mesh's light from the directional lights that cast no
     // shadows, held back per pixel by the clouds' shade.
-    [[vk::location(9)]] float3 sun : TEXCOORD8;
+    [[vk::location(9)]] half3 sun : TEXCOORD8;
     // How much snow lies at the corners (WeatherAt).
-    [[vk::location(10)]] float weather : TEXCOORD9;
+    [[vk::location(10)]] half weather : TEXCOORD9;
     // The mesh's own bytes, 0 where it has none (uHasData).
-    [[vk::location(11)]] float4 data0 : TEXCOORD10;
-    [[vk::location(12)]] float4 data1 : TEXCOORD11;
+    [[vk::location(11)]] half4 data0 : TEXCOORD10;
+    [[vk::location(12)]] half4 data1 : TEXCOORD11;
 };
 
 Varyings VertexMain(VertexIn v)
@@ -571,44 +606,50 @@ Varyings VertexMain(VertexIn v)
 
     Varyings o;
     o.clip = clip;
-    o.color = v.color;
-    o.data0 = uHasData != 0 ? v.data0 : float4(0.0, 0.0, 0.0, 0.0);
-    o.data1 = uHasData != 0 ? v.data1 : float4(0.0, 0.0, 0.0, 0.0);
-    o.normal = mul((float3x3)uNormalMatrix, v.normal);
+    o.color = half4(v.color);
+    o.data0 = uHasData != 0 ? half4(v.data0) : half4(0.0, 0.0, 0.0, 0.0);
+    o.data1 = uHasData != 0 ? half4(v.data1) : half4(0.0, 0.0, 0.0, 0.0);
+    const float3 normal = mul((float3x3)uNormalMatrix, v.normal);
+    o.normal = half3(normal);
     o.position = mul(uModel, float4(position, 1.0)).xyz;
-    o.light = float3(1.0, 1.0, 1.0);
-    o.shaded0 = float3(0.0, 0.0, 0.0);
-    o.shaded1 = float3(0.0, 0.0, 0.0);
-    o.sun = float3(0.0, 0.0, 0.0);
-    o.weather = -8.0;
+    float3 light = float3(1.0, 1.0, 1.0);
+    float3 sun = float3(0.0, 0.0, 0.0);
+    float3 shaded0 = float3(0.0, 0.0, 0.0);
+    float3 shaded1 = float3(0.0, 0.0, 0.0);
+    float weather = -8.0;
     float sheen = 0.0;
     if (uWeathered != 0 && uShading != 0)
     {
-        const float normalLen = length(o.normal);
-        const float2 weather = WeatherAt(normalLen > 0.0 ? o.normal / normalLen : float3(0.0, 1.0, 0.0), o.position);
-        o.weather = weather.x;
-        sheen = weather.y;
+        const float normalLen = length(normal);
+        const float2 here = WeatherAt(normalLen > 0.0 ? normal / normalLen : float3(0.0, 1.0, 0.0), o.position);
+        weather = here.x;
+        sheen = here.y;
     }
     if (uShading == 1 && uHasNormals != 0)
     {
-        float3 n = o.normal;
+        float3 n = normal;
         float len = length(n);
         if (len > 0.0)
         {
             n /= len;
         }
-        LightPieces(o.position, n, o.light, o.sun, o.shaded0, o.shaded1);
+        LightPieces(o.position, n, light, sun, shaded0, shaded1);
         // Wet, a surface soaks up more of the light.
         const float dark = WetDarkening();
-        o.light *= dark;
-        o.sun *= dark;
-        o.shaded0 *= dark;
-        o.shaded1 *= dark;
+        light *= dark;
+        sun *= dark;
+        shaded0 *= dark;
+        shaded1 *= dark;
     }
+    o.light = half3(light);
+    o.sun = half3(sun);
+    o.shaded0 = half3(shaded0);
+    o.shaded1 = half3(shaded1);
+    o.weather = half(weather);
 
     // The haze: thicker with distance, leaning to its sun colour round the
     // sun. Per vertex, so a pixel pays one blend.
-    o.haze = float4(0.0, 0.0, 0.0, 0.0);
+    float4 haze = float4(0.0, 0.0, 0.0, 0.0);
     if (uHazed != 0 && uHaze.a > 0.0)
     {
         const float3 sight = o.position - uEye;
@@ -617,11 +658,12 @@ Varyings VertexMain(VertexIn v)
         float sunward = saturate(dot(sight, uHazeToward) / max(distance, 1e-6));
         sunward *= sunward;
         sunward *= sunward;
-        o.haze = float4(lerp(uHaze.rgb, uHazeSun, sunward) * amount, amount);
+        haze = float4(lerp(uHaze.rgb, uHazeSun, sunward) * amount, amount);
     }
     // A wet surface's sheen, laid over with the haze: a pixel pays nothing
     // more for it.
-    o.haze.rgb += uAmbient * (sheen * (1.0 - o.haze.a));
+    haze.rgb += uAmbient * (sheen * (1.0 - haze.a));
+    o.haze = half4(haze);
 
     // Affine texturing: interpolating uv*w and w perspective-correctly, then
     // dividing, leaves uv interpolated linearly across the screen.
@@ -633,8 +675,8 @@ Varyings VertexMain(VertexIn v)
 
 float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
 {
-    float4 colour = i.color * uTint;
-    float coverage = 1.0;
+    half4 colour = i.color * half4(uTint);
+    half coverage = half(1.0);
     // Divided only in a program made for affine texturing (uAffine is
     // written into it): any other reads the uv alone.
     float2 uv = i.uvw;
@@ -644,13 +686,13 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
     }
     if (uTexMode != 0)
     {
-        float4 texel = uTexture.Sample(uTextureSampler, uv);
+        const half4 texel = half4(uTexture.Sample(uTextureSampler, uv));
         coverage = texel.a;
         if (uTexMode != 2)
         {
             // The texel alone, as the software rasteriser draws it: vertex
             // colour and tint colour only untextured and coverage-only meshes.
-            colour = float4(texel.rgb, 1.0);
+            colour = half4(texel.rgb, half(1.0));
         }
     }
 #ifdef DEKI_ALPHA_TEST
@@ -678,26 +720,27 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
         }
     }
 
-    float3 light = i.light;
-    float2 shadow = float2(1.0, 1.0);
+    half3 light = i.light;
+    half2 shadow = half2(1.0, 1.0);
     // The clouds' shade, read for each pixel: across a large triangle its
     // corners' would smear it.
-    float clouds = 1.0;
+    half clouds = half(1.0);
     if (uShading != 0)
     {
-        clouds = CloudShadeAt(i.position);
+        clouds = half(CloudShadeAt(i.position));
     }
     if (uShading == 0)
     {
-        light = float3(1.0, 1.0, 1.0);
+        light = half3(1.0, 1.0, 1.0);
     }
     else if (uShading == 2)
     {
         // Per pixel, from its face.
         float3 open, sun, shaded0, shaded1;
         LightPieces(i.position, face, open, sun, shaded0, shaded1);
-        const float2 reach = ShadowsAtUnder(clouds, shaded0, shaded1, i.position);
-        light = min(open + sun * clouds + shaded0 * reach.x + shaded1 * reach.y, 2.0);
+        const half2 reach = half2(ShadowsAtUnder(clouds, shaded0, shaded1, i.position));
+        light = min(half3(open) + half3(sun) * clouds + half3(shaded0) * reach.x + half3(shaded1) * reach.y,
+                    half(2.0));
     }
     else if (uShading == 1)
     {
@@ -710,44 +753,44 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
         }
         if (uShadowMaps > 0)
         {
-            shadow = ShadowsAtUnder(clouds, i.shaded0, i.shaded1, i.position);
+            shadow = half2(ShadowsAtUnder(clouds, i.shaded0, i.shaded1, i.position));
             light += i.shaded0 * shadow.x;
         }
         if (uShadowMaps > 1)
         {
             light += i.shaded1 * shadow.y;
         }
-        light = min(light, 2.0);
+        light = min(light, half(2.0));
     }
     // The weather on a lit surface: snow from the corners, the light already
     // darker where wet and the sheen in the haze; for a flat face, all from
     // the face, here. A shader with a Shade of
     // its own lays the snow on its own colour (WeatheredAlbedo), so it is
     // not paid for twice: f.base and f.albedo are without it.
-    float3 sheen = float3(0.0, 0.0, 0.0);
-    float weather = i.weather;
+    half3 sheen = half3(0.0, 0.0, 0.0);
+    half weather = i.weather;
     if (uWeathered != 0 && uShading != 0)
     {
         if (uShading == 2 || uHasNormals == 0)
         {
             const float2 here = WeatherAt(face, i.position);
-            weather = here.x;
-            sheen = uAmbient * here.y;
-            light *= WetDarkening();
+            weather = half(here.x);
+            sheen = half3(uAmbient * here.y);
+            light *= half(WetDarkening());
         }
 #ifndef DEKI_SHADE
         colour.rgb = WeatheredAlbedo(colour.rgb, weather);
 #endif
     }
-    float4 base = float4(colour.rgb * light + sheen, 1.0);
+    const half4 base = half4(colour.rgb * light + sheen, half(1.0));
 
 #ifdef DEKI_SHADE
     Fragment f;
     f.base = base;
-    f.albedo = float4(colour.rgb, coverage);
+    f.albedo = half4(colour.rgb, coverage);
     f.uv = uv;
-    float vertexLen = length(i.normal);
-    f.normal = (uShading == 2 || uHasNormals == 0 || vertexLen == 0.0) ? face : i.normal / vertexLen;
+    const half vertexLen = length(i.normal);
+    f.normal = (uShading == 2 || uHasNormals == 0 || vertexLen == half(0.0)) ? half3(face) : i.normal / vertexLen;
     // `face` is (0, 0, 1) where a mesh with normals has a corner without one.
     f.light = light;
     f.shadow = shadow;
@@ -757,28 +800,28 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
     f.weather = weather;
     f.data0 = i.data0;
     f.data1 = i.data1;
-    const float4 shadedShows = Shade(f);
-    const float3 shaded = shadedShows.rgb;
+    const half4 shadedShows = half4(Shade(f));
+    const half3 shaded = shadedShows.rgb;
     // A material laid over what is drawn already shows as much of each
     // pixel as Shade's alpha says, times its opacity: a soft round flake, a
     // streak fading at its ends. A solid one ignores it.
     // Only in a program made for one: in a solid one the alpha would hold a
     // register for nothing, which on a small GPU can halve a heavy shader's
     // speed.
-    const float shows = uLaidOver != 0 ? saturate(shadedShows.a) : 1.0;
+    const half shows = uLaidOver != 0 ? saturate(shadedShows.a) : half(1.0);
 #else
-    const float3 shaded = base.rgb;
-    const float shows = 1.0;
+    const half3 shaded = base.rgb;
+    const half shows = half(1.0);
 #endif
     // The haze over it; solid unless the material is laid over what is
     // drawn already, its colour then already multiplied by how much shows.
-    const float opacity = uOpacity * shows;
-    float3 seen = shaded * (1.0 - i.haze.a) + i.haze.rgb;
+    const half opacity = half(uOpacity) * shows;
+    half3 seen = shaded * (half(1.0) - i.haze.a) + i.haze.rgb;
     // The frame's colour grade, last of all, so it is the same over every
     // mesh, the sky and the haze.
     if (uGraded != 0)
     {
-        seen = seen * uGrade.a + (dot(seen, uGrade.rgb) + uGradeLift);
+        seen = seen * half(uGrade.a) + (dot(seen, half3(uGrade.rgb)) + half(uGradeLift));
     }
     return float4(seen * opacity, opacity);
 }
