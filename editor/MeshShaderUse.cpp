@@ -185,14 +185,22 @@ SamplerState uTextureArraySampler;
 // the last this share of it the two are blended, so no line shows.
 static const float kFarShadowBlend = 0.08;
 
-// How much of shadow map `map`'s light (1 or 2) reaches `position`: 0 in its
-// shadow, 1 in its light, between at a shadow's edge (the depth compare
-// filtered over the four nearest texels). Outside the map, all of it. In
-// `edge`, how far inside the map it is, 0 to 0.5 of it across; under 0 off it.
-float ShadowIn(int map, float3 position, out float edge)
+// Where `position`, world space, lies in shadow map `map`'s light's clip
+// space (1 or 2). It changes evenly across a triangle, so a corner can work
+// it out for its pixels: on a small GPU the multiply is half a shadow read.
+float4 ShadowPlace(int map, float3 position)
+{
+    return mul(map == 1 ? uShadowMatrix0 : uShadowMatrix1, float4(position, 1.0));
+}
+
+// How much of shadow map `map`'s light (1 or 2) reaches the place `p` in it
+// (ShadowPlace): 0 in its shadow, 1 in its light, between at a shadow's edge
+// (the depth compare filtered over the four nearest texels). Outside the
+// map, all of it. In `edge`, how far inside the map it is, 0 to 0.5 of it
+// across; under 0 off it.
+float ShadowIn(int map, float4 p, out float edge)
 {
     edge = -1.0;
-    const float4 p = mul(map == 1 ? uShadowMatrix0 : uShadowMatrix1, float4(position, 1.0));
     if (p.w <= 0.0)
     {
         return 1.0;
@@ -209,17 +217,33 @@ float ShadowIn(int map, float3 position, out float edge)
                     : uShadowMap1.SampleCmpLevelZero(uShadowMap1Sampler, uv, depth);
 }
 
-// How much of shadow map `map`'s light (1 or 2) reaches `position`. With the
-// sun's far map (uShadowMaps 3), map 1 reads it past its own edge: a pixel
-// reads one map, two only in the band where they blend.
-float ShadowAt(int map, float3 position)
+// How much of shadow map `map`'s light (1 or 2) reaches what lies at `place0`
+// in map 1 and `place1` in map 2 (ShadowPlace). With the sun's far map
+// (uShadowMaps 3), map 1 reads it past its own edge: a pixel reads one map,
+// two only in the band where they blend.
+float ShadowAt(int map, float4 place0, float4 place1)
 {
     float edge;
-    const float close = ShadowIn(map, position, edge);
+    const float close = ShadowIn(map, map == 1 ? place0 : place1, edge);
     if (uShadowMaps == 3 && map == 1 && edge < kFarShadowBlend)
     {
         float farEdge;
-        const float wide = ShadowIn(2, position, farEdge);
+        const float wide = ShadowIn(2, place1, farEdge);
+        return lerp(wide, close, saturate(edge / kFarShadowBlend));
+    }
+    return close;
+}
+
+// ShadowAt for `position`, world space: its place in the far map worked out
+// only in the band where it is read.
+float ShadowAt(int map, float3 position)
+{
+    float edge;
+    const float close = ShadowIn(map, ShadowPlace(map, position), edge);
+    if (uShadowMaps == 3 && map == 1 && edge < kFarShadowBlend)
+    {
+        float farEdge;
+        const float wide = ShadowIn(2, ShadowPlace(2, position), farEdge);
         return lerp(wide, close, saturate(edge / kFarShadowBlend));
     }
     return close;
@@ -497,6 +521,22 @@ float2 ShadowsAtUnder(float clouds, float3 shaded0, float3 shaded1, float3 posit
     return reach * lerp(float2(1.0, 1.0), float2(clouds, clouds), uShadowClouded);
 }
 
+// ShadowsAtUnder for what lies at `place0` in map 1 and `place1` in map 2
+// (ShadowPlace), worked out at the corners.
+float2 ShadowsAtUnder(float clouds, float3 shaded0, float3 shaded1, float4 place0, float4 place1)
+{
+    float2 reach = float2(1.0, 1.0);
+    if (uShadowMaps > 0 && any(shaded0 > 0.0))
+    {
+        reach.x = ShadowAt(1, place0, place1);
+    }
+    if (uShadowMaps > 1 && any(shaded1 > 0.0))
+    {
+        reach.y = ShadowAt(2, place0, place1);
+    }
+    return reach * lerp(float2(1.0, 1.0), float2(clouds, clouds), uShadowClouded);
+}
+
 // ShadowsAtUnder, the clouds' shade read at `position`.
 float2 ShadowsAt(float3 shaded0, float3 shaded1, float3 position)
 {
@@ -569,25 +609,28 @@ struct Varyings
     float4 clip : SV_Position;
     [[vk::location(0)]] half4 color : COLOR0;
     [[vk::location(1)]] half3 light : TEXCOORD0;
-    [[vk::location(2)]] float2 uvw : TEXCOORD1;
-    [[vk::location(3)]] float w : TEXCOORD2;
-    [[vk::location(4)]] float3 position : TEXCOORD3;  // world space
-    [[vk::location(5)]] half3 normal : TEXCOORD4;
+    // The uv times w (xy), and w (z): 1 but for affine texturing.
+    [[vk::location(2)]] float3 uvw : TEXCOORD1;
+    [[vk::location(3)]] float3 position : TEXCOORD2;  // world space
+    [[vk::location(4)]] half3 normal : TEXCOORD3;
     // A vertex lit mesh's light from each shadow map's light, shadowed per
     // pixel; `light` holds the rest.
-    [[vk::location(6)]] half3 shaded0 : TEXCOORD5;
-    [[vk::location(7)]] half3 shaded1 : TEXCOORD6;
+    [[vk::location(5)]] half3 shaded0 : TEXCOORD4;
+    [[vk::location(6)]] half3 shaded1 : TEXCOORD5;
     // The haze between the eye and the vertex: its colour times how much of
     // it there is (rgb), and how much (a).
-    [[vk::location(8)]] half4 haze : TEXCOORD7;
+    [[vk::location(7)]] half4 haze : TEXCOORD6;
     // A vertex lit mesh's light from the directional lights that cast no
-    // shadows, held back per pixel by the clouds' shade.
-    [[vk::location(9)]] half3 sun : TEXCOORD8;
-    // How much snow lies at the corners (WeatherAt).
-    [[vk::location(10)]] half weather : TEXCOORD9;
+    // shadows, held back per pixel by the clouds' shade (rgb), and how much
+    // snow lies at the corners (a, WeatherAt).
+    [[vk::location(8)]] half4 sun : TEXCOORD7;
     // The mesh's own bytes, 0 where it has none (uHasData).
-    [[vk::location(11)]] half4 data0 : TEXCOORD10;
-    [[vk::location(12)]] half4 data1 : TEXCOORD11;
+    [[vk::location(9)]] half4 data0 : TEXCOORD8;
+    [[vk::location(10)]] half4 data1 : TEXCOORD9;
+    // Where the corner lies in shadow maps 1 and 2 (ShadowPlace), for a lit
+    // mesh in a program that reads them.
+    [[vk::location(11)]] float4 shadow0 : TEXCOORD10;
+    [[vk::location(12)]] float4 shadow1 : TEXCOORD11;
 };
 
 Varyings VertexMain(VertexIn v)
@@ -642,10 +685,19 @@ Varyings VertexMain(VertexIn v)
         shaded1 *= dark;
     }
     o.light = half3(light);
-    o.sun = half3(sun);
+    o.sun = half4(half3(sun), half(weather));
     o.shaded0 = half3(shaded0);
     o.shaded1 = half3(shaded1);
-    o.weather = half(weather);
+    o.shadow0 = float4(0.0, 0.0, 0.0, 1.0);
+    o.shadow1 = float4(0.0, 0.0, 0.0, 1.0);
+    if (uShading != 0 && uShadowMaps > 0)
+    {
+        o.shadow0 = ShadowPlace(1, o.position);
+    }
+    if (uShading != 0 && uShadowMaps > 1)
+    {
+        o.shadow1 = ShadowPlace(2, o.position);
+    }
 
     // The haze: thicker with distance, leaning to its sun colour round the
     // sun. Per vertex, so a pixel pays one blend.
@@ -667,9 +719,8 @@ Varyings VertexMain(VertexIn v)
 
     // Affine texturing: interpolating uv*w and w perspective-correctly, then
     // dividing, leaves uv interpolated linearly across the screen.
-    float w = uAffine != 0 ? clip.w : 1.0;
-    o.uvw = v.uv * w;
-    o.w = w;
+    const float w = uAffine != 0 ? clip.w : 1.0;
+    o.uvw = float3(v.uv * w, w);
     return o;
 }
 
@@ -679,10 +730,10 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
     half coverage = half(1.0);
     // Divided only in a program made for affine texturing (uAffine is
     // written into it): any other reads the uv alone.
-    float2 uv = i.uvw;
+    float2 uv = i.uvw.xy;
     if (uAffine != 0)
     {
-        uv /= i.w;
+        uv /= i.uvw.z;
     }
     if (uTexMode != 0)
     {
@@ -738,7 +789,7 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
         // Per pixel, from its face.
         float3 open, sun, shaded0, shaded1;
         LightPieces(i.position, face, open, sun, shaded0, shaded1);
-        const half2 reach = half2(ShadowsAtUnder(clouds, shaded0, shaded1, i.position));
+        const half2 reach = half2(ShadowsAtUnder(clouds, shaded0, shaded1, i.shadow0, i.shadow1));
         light = min(half3(open) + half3(sun) * clouds + half3(shaded0) * reach.x + half3(shaded1) * reach.y,
                     half(2.0));
     }
@@ -749,11 +800,11 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
         // on a small GPU.
         if (uCloudShade != 0)
         {
-            light += i.sun * clouds;
+            light += i.sun.rgb * clouds;
         }
         if (uShadowMaps > 0)
         {
-            shadow = half2(ShadowsAtUnder(clouds, i.shaded0, i.shaded1, i.position));
+            shadow = half2(ShadowsAtUnder(clouds, i.shaded0, i.shaded1, i.shadow0, i.shadow1));
             light += i.shaded0 * shadow.x;
         }
         if (uShadowMaps > 1)
@@ -768,7 +819,7 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
     // its own lays the snow on its own colour (WeatheredAlbedo), so it is
     // not paid for twice: f.base and f.albedo are without it.
     half3 sheen = half3(0.0h, 0.0h, 0.0h);
-    half weather = i.weather;
+    half weather = i.sun.a;
     if (uWeathered != 0 && uShading != 0)
     {
         if (uShading == 2 || uHasNormals == 0)

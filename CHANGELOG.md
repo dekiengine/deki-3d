@@ -236,6 +236,17 @@ alongside one that has them.
   now, and `SnowLevel`, `SnowOn` and `WeatheredAlbedo` take `half` too. On a
   Mali-G31 the built-in program needs fewer registers (58 to 51) and the
   terrain's no longer spills them.
+- **Shadow map places worked out at the corners**: a lit mesh's corners
+  work out where they lie in each shadow map (`ShadowPlace`), and its pixels
+  read the maps at what is blended between them, rather than each pixel
+  multiplying its position by the map's matrix. It is exact, as the place
+  changes evenly across a triangle. On a Mali-G31 a shadowed pixel of the
+  built-in program costs 9.4 cycles, not 13.9, and the terrain's 34.9, not
+  39.5; on the RG40XX H the grass test scene's GPU work falls by about
+  1.5%. `ShadowsAtUnder` takes the two places too; the one that takes a
+  position stays for a shader that reads shadows at its corners. Varyings
+  are packed so a corner hands on no more than before: `uvw` carries `w`,
+  `sun` carries the weather.
 - **Ground drawn after what stands on it**: a mesh whose source says it is
   ground (`MeshSourceComponent::IsGround`, a terrain's) waits until the
   batch's other solid meshes are drawn, then goes before the backdrops. A
