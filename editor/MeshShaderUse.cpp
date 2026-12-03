@@ -396,7 +396,7 @@ half3 WeatheredAlbedo(half3 albedo, half level)
     {
         return albedo;
     }
-    return SnowOn(albedo, level, saturate(dot(albedo, half3(0.75, 1.5, 0.25))));
+    return SnowOn(albedo, level, saturate(dot(albedo, half3(half(0.75), half(1.5), half(0.25)))));
 }
 
 // The light reaching a surface at `position` facing `normal` (unit), world
@@ -607,8 +607,8 @@ Varyings VertexMain(VertexIn v)
     Varyings o;
     o.clip = clip;
     o.color = half4(v.color);
-    o.data0 = uHasData != 0 ? half4(v.data0) : half4(0.0, 0.0, 0.0, 0.0);
-    o.data1 = uHasData != 0 ? half4(v.data1) : half4(0.0, 0.0, 0.0, 0.0);
+    o.data0 = uHasData != 0 ? half4(v.data0) : half4(0.0h, 0.0h, 0.0h, 0.0h);
+    o.data1 = uHasData != 0 ? half4(v.data1) : half4(0.0h, 0.0h, 0.0h, 0.0h);
     const float3 normal = mul((float3x3)uNormalMatrix, v.normal);
     o.normal = half3(normal);
     o.position = mul(uModel, float4(position, 1.0)).xyz;
@@ -721,7 +721,7 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
     }
 
     half3 light = i.light;
-    half2 shadow = half2(1.0, 1.0);
+    half2 shadow = half2(1.0h, 1.0h);
     // The clouds' shade, read for each pixel: across a large triangle its
     // corners' would smear it.
     half clouds = half(1.0);
@@ -731,7 +731,7 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
     }
     if (uShading == 0)
     {
-        light = half3(1.0, 1.0, 1.0);
+        light = half3(1.0h, 1.0h, 1.0h);
     }
     else if (uShading == 2)
     {
@@ -767,7 +767,7 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
     // the face, here. A shader with a Shade of
     // its own lays the snow on its own colour (WeatheredAlbedo), so it is
     // not paid for twice: f.base and f.albedo are without it.
-    half3 sheen = half3(0.0, 0.0, 0.0);
+    half3 sheen = half3(0.0h, 0.0h, 0.0h);
     half weather = i.weather;
     if (uWeathered != 0 && uShading != 0)
     {
