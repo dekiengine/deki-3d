@@ -247,6 +247,15 @@ alongside one that has them.
   position stays for a shader that reads shadows at its corners. Varyings
   are packed so a corner hands on no more than before: `uvw` carries `w`,
   `sun` carries the weather.
+- **Map 2 read only for a light that casts into it**: with the sun's far
+  map (`uShadowMaps` 3) map 2 is the far one, which `ShadowAt` reads for map
+  1, so the second light's part of the mesh use (`shaded1`) is now only in a
+  program with two lights' maps (`uShadowMaps` 2). A shader that asks
+  `ShadowsAtUnder` for both maps' light, as an impostor card does, no longer
+  reads the far map twice more for nothing. On a Mali-G31 a shadowed pixel
+  of the built-in program costs 6.5 cycles, not 9.4, and fits in half the
+  registers (all threads run again); the terrain's 32.5, not 34.9. On the
+  RG40XX H the grass test scene's GPU work falls by about 7%.
 - **Ground drawn after what stands on it**: a mesh whose source says it is
   ground (`MeshSourceComponent::IsGround`, a terrain's) waits until the
   batch's other solid meshes are drawn, then goes before the backdrops. A

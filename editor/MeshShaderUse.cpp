@@ -469,9 +469,11 @@ void LightPieces(float3 position, float3 normal, out float3 open, out float3 sun
         const float3 light = uLightColor[i].rgb * (max(dot(normal, toward), 0.0) * share);
         // Only with that many shadow maps (uShadowMaps is written into the
         // program): a material no shadow falls on then has all its light
-        // in `open`, and a pixel of it reads one light, not four.
+        // in `open`, and a pixel of it reads one light, not four. Map 2 is a
+        // light's only with two (uShadowMaps 2); with 3 it is the sun's far
+        // map, which ShadowAt reads for map 1.
         const float map = uLightCone[i].z;
-        if (uShadowMaps > 1 && map > 1.5)
+        if (uShadowMaps == 2 && map > 1.5)
         {
             shaded1 += light;
         }
@@ -513,7 +515,7 @@ float2 ShadowsAtUnder(float clouds, float3 shaded0, float3 shaded1, float3 posit
     {
         reach.x = ShadowAt(1, position);
     }
-    if (uShadowMaps > 1 && any(shaded1 > 0.0))
+    if (uShadowMaps == 2 && any(shaded1 > 0.0))
     {
         reach.y = ShadowAt(2, position);
     }
@@ -530,7 +532,7 @@ float2 ShadowsAtUnder(float clouds, float3 shaded0, float3 shaded1, float4 place
     {
         reach.x = ShadowAt(1, place0, place1);
     }
-    if (uShadowMaps > 1 && any(shaded1 > 0.0))
+    if (uShadowMaps == 2 && any(shaded1 > 0.0))
     {
         reach.y = ShadowAt(2, place0, place1);
     }
@@ -807,7 +809,7 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
             shadow = half2(ShadowsAtUnder(clouds, i.shaded0, i.shaded1, i.shadow0, i.shadow1));
             light += i.shaded0 * shadow.x;
         }
-        if (uShadowMaps > 1)
+        if (uShadowMaps == 2)
         {
             light += i.shaded1 * shadow.y;
         }

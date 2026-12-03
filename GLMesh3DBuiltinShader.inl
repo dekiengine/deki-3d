@@ -265,7 +265,7 @@ void main()
                     _925 = u.uCloudThrough;
                 }
                 vec3 _1021 = u.uLightColor.data[_923].xyz * (max(dot(n, _924), 0.0) * _925);
-                if (u.uShadowMaps > 1)
+                if (u.uShadowMaps == 2)
                 {
                     _926 = u.uLightCone.data[_923].z > 1.5;
                 }
@@ -662,7 +662,7 @@ void main()
                         _1144 = u.uCloudThrough;
                     }
                     vec3 _1240 = u.uLightColor.data[_1142].xyz * (max(dot(face, _1143), 0.0) * _1144);
-                    if (u.uShadowMaps > 1)
+                    if (u.uShadowMaps == 2)
                     {
                         _1145 = u.uLightCone.data[_1142].z > 1.5;
                     }
@@ -871,7 +871,7 @@ void main()
                 _2128.x = _1332;
                 _1294 = _2128;
             }
-            if (u.uShadowMaps > 1)
+            if (u.uShadowMaps == 2)
             {
                 _1295 = any(greaterThan(shaded1, vec3(0.0)));
             }
@@ -1200,7 +1200,7 @@ void main()
                         _2132.x = _1691;
                         _1653 = _2132;
                     }
-                    if (u.uShadowMaps > 1)
+                    if (u.uShadowMaps == 2)
                     {
                         _1654 = any(greaterThan(_776, vec3(0.0)));
                     }
@@ -1359,7 +1359,7 @@ void main()
                 {
                     shadow = vec2(1.0);
                 }
-                if (u.uShadowMaps > 1)
+                if (u.uShadowMaps == 2)
                 {
                     light += (vary6 * shadow.y);
                 }
@@ -1754,7 +1754,7 @@ void main()
                     _925 = u.uCloudThrough;
                 }
                 vec3 _1021 = u.uLightColor.data[_923].xyz * (max(dot(n, _924), 0.0) * _925);
-                if (u.uShadowMaps > 1)
+                if (u.uShadowMaps == 2)
                 {
                     _926 = u.uLightCone.data[_923].z > 1.5;
                 }
@@ -2149,7 +2149,7 @@ void main()
                         _1144 = u.uCloudThrough;
                     }
                     vec3 _1240 = u.uLightColor.data[_1142].xyz * (max(dot(face, _1143), 0.0) * _1144);
-                    if (u.uShadowMaps > 1)
+                    if (u.uShadowMaps == 2)
                     {
                         _1145 = u.uLightCone.data[_1142].z > 1.5;
                     }
@@ -2358,7 +2358,7 @@ void main()
                 _2128.x = _1332;
                 _1294 = _2128;
             }
-            if (u.uShadowMaps > 1)
+            if (u.uShadowMaps == 2)
             {
                 _1295 = any(greaterThan(shaded1, vec3(0.0)));
             }
@@ -2687,7 +2687,7 @@ void main()
                         _2132.x = _1691;
                         _1653 = _2132;
                     }
-                    if (u.uShadowMaps > 1)
+                    if (u.uShadowMaps == 2)
                     {
                         _1654 = any(greaterThan(_776, vec3(0.0)));
                     }
@@ -2846,7 +2846,7 @@ void main()
                 {
                     shadow = vec2(1.0);
                 }
-                if (u.uShadowMaps > 1)
+                if (u.uShadowMaps == 2)
                 {
                     light += (vary6 * shadow.y);
                 }
@@ -3218,7 +3218,7 @@ void main()
                         _1170 = u.uCloudThrough;
                     }
                     vec3 _1266 = u.uLightColor.data[_1168].xyz * (max(dot(face, _1169), 0.0) * _1170);
-                    if (u.uShadowMaps > 1)
+                    if (u.uShadowMaps == 2)
                     {
                         _1171 = u.uLightCone.data[_1168].z > 1.5;
                     }
@@ -3427,7 +3427,7 @@ void main()
                 _2154.x = _1358;
                 _1320 = _2154;
             }
-            if (u.uShadowMaps > 1)
+            if (u.uShadowMaps == 2)
             {
                 _1321 = any(greaterThan(shaded1, vec3(0.0)));
             }
@@ -3756,7 +3756,7 @@ void main()
                         _2158.x = _1717;
                         _1679 = _2158;
                     }
-                    if (u.uShadowMaps > 1)
+                    if (u.uShadowMaps == 2)
                     {
                         _1680 = any(greaterThan(_802, vec3(0.0)));
                     }
@@ -3915,7 +3915,7 @@ void main()
                 {
                     shadow = vec2(1.0);
                 }
-                if (u.uShadowMaps > 1)
+                if (u.uShadowMaps == 2)
                 {
                     light += (vary6 * shadow.y);
                 }
@@ -4285,7 +4285,7 @@ void main()
                         _1170 = u.uCloudThrough;
                     }
                     vec3 _1266 = u.uLightColor.data[_1168].xyz * (max(dot(face, _1169), 0.0) * _1170);
-                    if (u.uShadowMaps > 1)
+                    if (u.uShadowMaps == 2)
                     {
                         _1171 = u.uLightCone.data[_1168].z > 1.5;
                     }
@@ -4494,7 +4494,7 @@ void main()
                 _2154.x = _1358;
                 _1320 = _2154;
             }
-            if (u.uShadowMaps > 1)
+            if (u.uShadowMaps == 2)
             {
                 _1321 = any(greaterThan(shaded1, vec3(0.0)));
             }
@@ -4823,7 +4823,7 @@ void main()
                         _2158.x = _1717;
                         _1679 = _2158;
                     }
-                    if (u.uShadowMaps > 1)
+                    if (u.uShadowMaps == 2)
                     {
                         _1680 = any(greaterThan(_802, vec3(0.0)));
                     }
@@ -4982,7 +4982,7 @@ void main()
                 {
                     shadow = vec2(1.0);
                 }
-                if (u.uShadowMaps > 1)
+                if (u.uShadowMaps == 2)
                 {
                     light += (vary6 * shadow.y);
                 }
