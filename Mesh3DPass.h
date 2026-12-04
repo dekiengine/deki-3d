@@ -190,9 +190,13 @@ private:
     ShadowView m_ShadowViews[RasterConfig::kMaxShadows];
     /// Places `map`, the sun's (towards `dir`) over the ground within `reach`
     /// of the eye, from casters in the box `lo` to `hi`: as `last` was while
-    /// neither has moved. Returns how much to scale its light's bias.
+    /// neither has moved, and while the sun has turned only a little when
+    /// it is not this map's `turns`. Returns how much to scale its light's
+    /// bias.
     float PlaceSunMap(float reach, const Deki::Vector3& dir, const Deki::Vector3& up, const Deki::Vector3& lo,
-                      const Deki::Vector3& hi, ShadowView& last, ShadowMap& map);
+                      const Deki::Vector3& hi, bool turns, ShadowView& last, ShadowMap& map);
+    // Frames counted, so the sun's near and far maps follow it in turns.
+    uint32_t m_SunTurns = 0;
     // The batch's backdrops (MeshSourceComponent::IsBackdrop), drawn when it
     // ends. Kept across frames so their storage is reused; m_BackdropCount
     // are this batch's.

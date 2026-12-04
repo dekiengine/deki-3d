@@ -83,6 +83,10 @@ uniform float3 uHazeSun;
 uniform float3 uHazeToward;
 uniform float3 uEye;
 uniform int uHazed;
+// The low fog in the haze (Haze3D's fogDensity, fogFloor, fogHeight): how
+// much a unit of distance thickens it at its floor (0 for none), the floor's
+// height in the world, and how far up it thins to a third.
+uniform float3 uFog;
 // The shade the scene's clouds cast (Mesh3D.h's CloudShade3D): whether there
 // is one (written into the program), and its repeats a metre and offset.
 uniform int uCloudShade;
@@ -114,6 +118,13 @@ uniform int uWeathered;
 uniform int uGraded;
 uniform float4 uGrade;
 uniform float uGradeLift;
+// How far the grade turns greens towards yellow (Grade3D::yellowing): the
+// red taken that far towards the green, before the rest, which leaves greys
+// as they are.
+uniform float uGradeYellow;
+// How lit meshes take a light as they turn from it (Grade3D::lightStep):
+// 0 as the angle has it, 1 lit or in shade with a soft step between (Facing).
+uniform float uLightStep;
 // The height of the scene's water (MeshComponent's levelWater), in the
 // world; far below everything in a scene without any.
 uniform float uWaterLevel;
@@ -399,6 +410,58 @@ float3 WeatheredAlbedo(float3 albedo, float level)
     return SnowOn(albedo, level, saturate(dot(albedo, float3(0.75, 1.5, 0.25))));
 }
 
+// How much of the haze lies between the eye and `position`, in the world, 0
+// to 1: thicker with distance, and with the low fog, thicker near its floor.
+float HazeAmount(float3 position)
+{
+    const float distance = length(position - uEye);
+    float thick = uHaze.a * distance;
+    if (uFog.x > 0.0)
+    {
+        // The fog's mean thickness along the line from the eye, worked out
+        // whole: it thins by e every uFog.z up from its floor, and is as
+        // thick as at the floor below it.
+        const float up = 1.0 / max(uFog.z, 0.1);
+        const float from = max(uEye.y - uFog.y, 0.0) * up;
+        const float to = max(position.y - uFog.y, 0.0) * up;
+        const float rise = to - from;
+        const float mean = abs(rise) > 1e-3 ? (exp(-from) - exp(-to)) / rise : exp(-from);
+        thick += uFog.x * mean * distance;
+    }
+    return 1.0 - exp(-thick);
+}
+
+// How much of a light a surface takes that faces it at `cosine`, the dot of
+// its normal and the way to the light: 0 to 1, as the angle has it with
+// uLightStep 0; with 1 lit or in shade, a soft step between them just past
+// the edge, and a little of the angle kept on the lit side.
+float Facing(float cosine)
+{
+    const float smooth = max(cosine, 0.0);
+    return lerp(smooth, smoothstep(-0.14, 0.42, cosine) * 0.8 + smooth * 0.2, uLightStep);
+}
+
+half Facing(half cosine)
+{
+    const half smooth = max(cosine, half(0.0));
+    return lerp(smooth, smoothstep(half(-0.14), half(0.42), cosine) * half(0.8) + smooth * half(0.2),
+                half(uLightStep));
+}
+
+// The frame's colour grade over a pixel's colour, in a program made for one
+// (uGraded): the last step of every mesh, the sky and the haze.
+float3 Graded(float3 seen)
+{
+    seen.r = lerp(seen.r, seen.g, uGradeYellow);
+    return seen * uGrade.a + (dot(seen, uGrade.rgb) + uGradeLift);
+}
+
+half3 Graded(half3 seen)
+{
+    seen.r = lerp(seen.r, seen.g, half(uGradeYellow));
+    return seen * half(uGrade.a) + (dot(seen, half3(uGrade.rgb)) + half(uGradeLift));
+}
+
 // The same three in half, for a pixel's colour in half (Fragment).
 half SnowLevel(half3 normal)
 {
@@ -466,7 +529,7 @@ void LightPieces(float3 position, float3 normal, out float3 open, out float3 sun
                 share *= s * s * (3.0 - 2.0 * s);
             }
         }
-        const float3 light = uLightColor[i].rgb * (max(dot(normal, toward), 0.0) * share);
+        const float3 light = uLightColor[i].rgb * (Facing(dot(normal, toward)) * share);
         // Only with that many shadow maps (uShadowMaps is written into the
         // program): a material no shadow falls on then has all its light
         // in `open`, and a pixel of it reads one light, not four. Map 2 is a
@@ -701,14 +764,15 @@ Varyings VertexMain(VertexIn v)
         o.shadow1 = ShadowPlace(2, o.position);
     }
 
-    // The haze: thicker with distance, leaning to its sun colour round the
-    // sun. Per vertex, so a pixel pays one blend.
+    // The haze: thicker with distance, and near the low fog's floor,
+    // leaning to its sun colour round the sun. Per vertex, so a pixel pays
+    // one blend.
     float4 haze = float4(0.0, 0.0, 0.0, 0.0);
-    if (uHazed != 0 && uHaze.a > 0.0)
+    if (uHazed != 0 && (uHaze.a > 0.0 || uFog.x > 0.0))
     {
         const float3 sight = o.position - uEye;
         const float distance = length(sight);
-        const float amount = 1.0 - exp(-uHaze.a * distance);
+        const float amount = HazeAmount(o.position);
         float sunward = saturate(dot(sight, uHazeToward) / max(distance, 1e-6));
         sunward *= sunward;
         sunward *= sunward;
@@ -874,7 +938,7 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
     // mesh, the sky and the haze.
     if (uGraded != 0)
     {
-        seen = seen * half(uGrade.a) + (dot(seen, half3(uGrade.rgb)) + half(uGradeLift));
+        seen = Graded(seen);
     }
     return float4(seen * opacity, opacity);
 }

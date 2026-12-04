@@ -810,6 +810,15 @@ void Mesh3DPass::PlanShadows(const Deki::Object* sceneObject)
     const Deki::Vector3 centre = (lo + hi) * 0.5f;
     const float radius = std::max((hi - lo).Length() * 0.5f, 0.01f);
 
+    // A wide world's sun has two maps, near and far (below). While it turns
+    // each follows it one frame in four, never both in one: with the day
+    // sped up, drawing both again every frame cost more than a frame has.
+    const bool twoMaps = m_ShadowLights.size() == 1 && radius > kShadowReach &&
+                         m_Config.lights[m_ShadowLights.front().light].kind == Light3D::Kind::Directional;
+    ++m_SunTurns;
+    const bool nearTurns = !twoMaps || m_SunTurns % 4 == 0;
+    const bool farTurns = m_SunTurns % 4 == 2;
+
     for (const ShadowLight& shadowLight : m_ShadowLights)
     {
         Light3D& light = m_Config.lights[shadowLight.light];
@@ -825,7 +834,7 @@ void Mesh3DPass::PlanShadows(const Deki::Object* sceneObject)
         {
             // A world wider than kShadowReach: the map covers the ground
             // round the camera, so its shadows stay sharp.
-            biasScale = PlaceSunMap(kShadowReach, dir, up, lo, hi, last, map);
+            biasScale = PlaceSunMap(kShadowReach, dir, up, lo, hi, nearTurns, last, map);
         }
         else if (light.kind == Light3D::Kind::Directional)
         {
@@ -882,7 +891,7 @@ void Mesh3DPass::PlanShadows(const Deki::Object* sceneObject)
         const Deki::Vector3 up =
             std::fabs(dir.y) > 0.99f ? Deki::Vector3(0.0f, 0.0f, 1.0f) : Deki::Vector3(0.0f, 1.0f, 0.0f);
         ShadowMap& far = m_Config.shadows[1];
-        const float biasScale = PlaceSunMap(kFarShadowReach, dir, up, lo, hi, m_ShadowViews[1], far);
+        const float biasScale = PlaceSunMap(kFarShadowReach, dir, up, lo, hi, farTurns, m_ShadowViews[1], far);
         far.resolution = static_cast<int>(sun.resolution);
         far.bias = sun.bias * biasScale;
         // The bias grows with the reach: what is past the near map's, things
@@ -894,7 +903,7 @@ void Mesh3DPass::PlanShadows(const Deki::Object* sceneObject)
 }
 
 float Mesh3DPass::PlaceSunMap(float reach, const Deki::Vector3& dir, const Deki::Vector3& up, const Deki::Vector3& lo,
-                              const Deki::Vector3& hi, ShadowView& last, ShadowMap& map)
+                              const Deki::Vector3& hi, bool turns, ShadowView& last, ShadowMap& map)
 {
     // Centred on a grid so it is drawn again only when the camera crosses a
     // line. It goes as deep as the casters that can shade that ground: none
@@ -913,9 +922,14 @@ float Mesh3DPass::PlaceSunMap(float reach, const Deki::Vector3& dir, const Deki:
     const float rise = std::max(-dir.y, 0.05f);
     nearest = std::max(nearest, -(hi.y - middle.y + reach) / rise) - 1.0f;
     farthest = std::min(farthest, reach) + 1.0f;
-    const float moved = (middle - last.centre).Length() + std::fabs(reach - last.radius) +
-                        std::fabs(nearest - last.nearest) + std::fabs(farthest - last.farthest);
-    if (last.valid && dir.Dot(last.direction) > 0.99999f && moved <= 1e-3f)
+    const float shifted = (middle - last.centre).Length() + std::fabs(reach - last.radius);
+    const float deepened = std::fabs(nearest - last.nearest) + std::fabs(farthest - last.farthest);
+    const float facing = dir.Dot(last.direction);
+    // Not its turn (`turns`), it keeps the sun where it was while the sun is
+    // within a few degrees of it.
+    constexpr float kWaits = 0.9986f;  // cos(3 degrees)
+    const bool same = facing > 0.99999f && deepened <= 1e-3f;
+    if (last.valid && shifted <= 1e-3f && (same || (!turns && facing > kWaits)))
     {
         map.viewProjection = last.viewProjection;
     }
@@ -933,8 +947,8 @@ float Mesh3DPass::PlaceSunMap(float reach, const Deki::Vector3& dir, const Deki:
         last.viewProjection = map.viewProjection;
     }
     // The bias as a share of the map's depth: as far, in the world, as it
-    // pushed a map holding every caster as wide as this one.
-    return 3.0f * reach / (farthest - nearest);
+    // pushed a map holding every caster as wide as this one: the one kept.
+    return 3.0f * reach / (last.farthest - last.nearest);
 }
 
 void Mesh3DPass::DrawShadows()

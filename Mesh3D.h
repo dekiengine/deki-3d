@@ -249,19 +249,36 @@ struct Haze3D
     Deki::Vector3 color = Deki::Vector3(0.7f, 0.8f, 0.9f);      // away from the sun, 0 to 1 a channel
     Deki::Vector3 sunColor = Deki::Vector3(0.9f, 0.85f, 0.8f);  // towards it
     Deki::Vector3 toward = Deki::Vector3(0.0f, 1.0f, 0.0f);     // towards the sun, a unit vector in the world
+    /// Low fog in the haze's colour, lying over the ground: `fogDensity` a
+    /// unit of distance (as `density`) at `fogFloor`, a height in the world,
+    /// and below it, thinning to a third every `fogHeight` units above it.
+    /// 0 is no fog.
+    float fogDensity = 0.0f;
+    float fogFloor = 0.0f;
+    float fogHeight = 30.0f;
 };
 
 /// The frame's colour grade: how strong its colours are and how far apart
-/// its lights and darks, 1 each for as they are. A backdrop gives it
+/// its lights and darks, 1 each for as they are, and how far its greens turn
+/// towards yellow, 0 for not at all: a pure green is what a cheap picture is
+/// made of, leaves in sunlight are warmer. A backdrop gives it
 /// (MeshSourceComponent::ProvideGrade), a sky's look; every mesh on the GPU
 /// is drawn through it, in a program made for it, so a frame without one
 /// pays nothing.
+///
+/// With it, how lit meshes on the GPU take a light as they turn from it:
+/// `lightStep` 0 as the angle has it, falling off smoothly, 1 lit or in shade
+/// with a soft step between, as a painting has it, so a ridge's sunlit side
+/// and its shaded side read apart.
 struct Grade3D
 {
     float saturation = 1.0f;
     float contrast = 1.0f;
+    float yellowing = 0.0f;
+    float lightStep = 0.0f;
 
-    bool Neutral() const { return saturation == 1.0f && contrast == 1.0f; }
+    /// The colours as they are: no program made for the grade.
+    bool Neutral() const { return saturation == 1.0f && contrast == 1.0f && yellowing == 0.0f; }
 };
 
 /// The weather on the scene's surfaces: how wet they are, and how much snow

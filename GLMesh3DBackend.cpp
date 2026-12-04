@@ -253,10 +253,11 @@ public:
         GLint lightPosition[RasterConfig::kMaxLights], lightDirection[RasterConfig::kMaxLights];
         GLint lightColor[RasterConfig::kMaxLights], lightCone[RasterConfig::kMaxLights];
         GLint textures, shaderTexture[Material3D::kShaderTextures], shaderArray;
-        GLint haze, hazeSun, hazeToward, eye, hazed;
+        GLint haze, hazeSun, hazeToward, fog, eye, hazed;
         GLint cloudShade, inMirror, cloudPlace, cloudMap, shadowClouded, cloudThrough;
         GLint weathered, weather, snowWhite, laidOver, casting;
-        GLint lastFrame, lastFrameAt, lastFrameDepth, mirror, waterLevel, wind, graded, grade, gradeLift;
+        GLint lastFrame, lastFrameAt, lastFrameDepth, mirror, waterLevel, wind;
+        GLint graded, grade, gradeLift, gradeYellow, lightStep;
         GLint probe, probePlace;
     };
     struct Program
@@ -978,6 +979,7 @@ private:
         program.u.haze = at("u.uHaze");
         program.u.hazeSun = at("u.uHazeSun");
         program.u.hazeToward = at("u.uHazeToward");
+        program.u.fog = at("u.uFog");
         program.u.eye = at("u.uEye");
         program.u.hazed = at("u.uHazed");
         program.u.cloudShade = at("u.uCloudShade");
@@ -989,6 +991,8 @@ private:
         program.u.graded = at("u.uGraded");
         program.u.grade = at("u.uGrade");
         program.u.gradeLift = at("u.uGradeLift");
+        program.u.gradeYellow = at("u.uGradeYellow");
+        program.u.lightStep = at("u.uLightStep");
         program.u.cloudPlace = at("u.uCloudPlace");
         program.u.shadowClouded = at("u.uShadowClouded");
         program.u.weathered = at("u.uWeathered");
@@ -2526,6 +2530,7 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
             gl.Uniform4f(u.haze, haze.color.x, haze.color.y, haze.color.z, haze.density);
             gl.Uniform3f(u.hazeSun, haze.sunColor.x, haze.sunColor.y, haze.sunColor.z);
             gl.Uniform3f(u.hazeToward, haze.toward.x, haze.toward.y, haze.toward.z);
+            gl.Uniform3f(u.fog, std::max(haze.fogDensity, 0.0f), haze.fogFloor, std::max(haze.fogHeight, 0.1f));
             gl.Uniform3f(u.eye, m_Config.eye.x, m_Config.eye.y, m_Config.eye.z);
             if (program.readsLastFrame)
             {
@@ -2581,6 +2586,8 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
                 const float grey = (1.0f - grade.saturation) * grade.contrast;
                 gl.Uniform4f(u.grade, 0.299f * grey, 0.587f * grey, 0.114f * grey, grade.saturation * grade.contrast);
                 gl.Uniform1f(u.gradeLift, 0.5f - 0.5f * grade.contrast);
+                gl.Uniform1f(u.gradeYellow, std::min(std::max(grade.yellowing, 0.0f), 1.0f));
+                gl.Uniform1f(u.lightStep, std::min(std::max(grade.lightStep, 0.0f), 1.0f));
             }
             gl.Uniform1i(u.weathered, variant.weathered);
             {

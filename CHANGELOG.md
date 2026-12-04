@@ -11,6 +11,15 @@ alongside one that has them.
 ## Unreleased
 
 ### Added
+- **Low fog in the haze**: `Haze3D` takes `fogDensity`, `fogFloor` and
+  `fogHeight`, a fog in the haze's colour that is thickest at its floor
+  and below, and thins to a third every `fogHeight` above it. Worked out
+  at the corners with the haze (`HazeAmount`, for a `.shader` too), so a
+  pixel pays nothing more.
+- **A grade can warm greens and step the light**: `Grade3D::yellowing`
+  turns greens towards yellow; `Grade3D::lightStep` lights a mesh lit or
+  in shade with a soft step between, as a painting has it (`Facing`).
+  `Graded` is the grade's last step, for a `.shader` to use.
 - **Far shadows**: in a world wider than 150 m the sun has a second map
   beside its near one, 600 m round the camera, so a mountain or a forest
   far off shades the ground under it too. A mesh within 150 m reads the
@@ -313,6 +322,13 @@ alongside one that has them.
   every pixel.
 
 ### Fixed
+- **The sun's two shadow maps follow it in turns**: while it turns, each
+  is drawn again one frame in four, never both in one frame, and keeps the
+  sun where it was in between while it is within 3 degrees. Drawn again
+  every frame, both cost more than a frame has with the day sped up: on
+  the RG40XX H the walk camera's fast day went from 24 to 28.8 fps (30 with
+  the sun still). At a day's real pace the sun turns a quarter of a degree
+  in seconds, and nothing changes.
 - The frame before was dropped every frame where 2D drew after the meshes:
   that splits the frame's meshes into batches, and the empty batch after
   the one that kept it said nothing had read it. Only a batch that draws
