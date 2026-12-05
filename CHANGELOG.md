@@ -11,6 +11,11 @@ alongside one that has them.
 ## Unreleased
 
 ### Added
+- **A Mesh's Tint alpha fades it**: under 255 the mesh is laid over what
+  is drawn already, that much of it showing, and at 0 it is not drawn at
+  all. Before, the alpha was read by nothing. A component can fade a mesh
+  in and out with it (deki-sky's Night Glow). The software rasteriser
+  draws every mesh solid, and skips one at 0.
 - **Low fog in the haze**: `Haze3D` takes `fogDensity`, `fogFloor` and
   `fogHeight`, a fog in the haze's colour that is thickest at its floor
   and below, and thins to a third every `fogHeight` above it. Worked out

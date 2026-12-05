@@ -42,7 +42,8 @@ public:
     DEKI_EXPORT
     MeshPrimitive primitive = MeshPrimitive::Cube;
 
-    DEKI_TOOLTIP("Multiplies the mesh's own colours. White leaves them alone.")
+    DEKI_TOOLTIP("Multiplies the mesh's own colours. White leaves them alone. Its alpha is how much of the mesh "
+                 "shows: under 255 it is laid over what is behind it, at 0 it is not drawn.")
     DEKI_EXPORT
     Deki::Color tintColor = Deki::Color(255, 255, 255);
 

@@ -285,6 +285,14 @@ As in the rasteriser, a textured mesh draws its texels alone: the material
 tint and vertex colours apply to untextured and coverage-only (ALPHA8)
 meshes.
 
+A Mesh's **Tint** alpha is how much of the mesh shows. Under 255 the mesh is
+laid over what is drawn already, that much of it showing (times what its
+shader's `Shade` gives as alpha for each pixel): it is drawn after the solid
+meshes, the farthest first, and hides nothing drawn after it. At 0 it is not
+drawn at all, so a mesh faded out costs nothing. A component fades a mesh in
+and out this way (deki-sky's Night Glow does). The software rasteriser draws
+every mesh solid, and skips one at 0.
+
 ### Shaders
 
 A `MeshComponent` can name a `.shader` (deki-rendering's `ShaderAsset`): HLSL

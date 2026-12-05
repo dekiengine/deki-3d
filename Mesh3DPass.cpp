@@ -1275,7 +1275,8 @@ void Mesh3DPass::Execute(Deki::Object* obj, DekiRendering::RenderContext& ctx)
     }
 
     MeshComponent* mesh = obj->GetComponent<MeshComponent>();
-    if (!mesh)
+    // A tint with no alpha left shows nothing, so nothing is drawn.
+    if (!mesh || mesh->tintColor.a == 0)
     {
         return;
     }
@@ -1642,9 +1643,14 @@ void Mesh3DPass::BuildMaterials(const MeshComponent& mesh, ShadingModel shading)
     // keeps its own values too: they are the program's, not the component's.
     const DekiRendering::ShaderAsset* shader = mesh.shader.HasGuid() ? mesh.shader.Get() : nullptr;
     const uint32_t shaderColor = mesh.shaderColor.ToABGR8888();
+    // A tint that is part clear lays the mesh over what is drawn already,
+    // that much of it showing: its alpha goes to each material's opacity
+    // and the tint keeps the colour alone.
+    const float shows = static_cast<float>(componentTint >> 24) / 255.0f;
     for (Material3D& material : m_Materials)
     {
-        material.tint = MultiplyTint(material.tint, componentTint);
+        material.tint = MultiplyTint(material.tint, componentTint | 0xFF000000u);
+        material.opacity *= shows;
         material.shading = shading;
         material.doubleSided = material.doubleSided || mesh.doubleSided;
         if (shader || !material.shaderUse)
