@@ -11,6 +11,12 @@ alongside one that has them.
 ## Unreleased
 
 ### Added
+- **A mesh says once what all its corners share**: `Mesh3D` takes
+  `sharedNormal`, `sharedU`, `sharedV` and `sharedColor`, what a GPU shader
+  reads for an attribute the mesh's layout leaves out. A mesh made anew
+  every frame keeps only what differs in its vertices, so there is less to
+  make and to send: deki-grass's corners went from 36 bytes to 12. Left
+  alone they are what such an attribute read before.
 - **A Mesh's Tint alpha fades it**: under 255 the mesh is laid over what
   is drawn already, that much of it showing, and at 0 it is not drawn at
   all. Before, the alpha was read by nothing. A component can fade a mesh

@@ -372,6 +372,15 @@ struct Mesh3D
     // a GPU backend can keep its upload. 0: not tracked, uploaded each draw.
     uint32_t revision = 0;
 
+    // What a GPU shader reads for an attribute the layout leaves out, the
+    // same at every vertex. A mesh made anew every frame says here, once,
+    // what all its corners share, and its vertices are that much smaller to
+    // make and to send.
+    Deki::Vector3 sharedNormal = Deki::Vector3(0.0f, 0.0f, 1.0f);
+    float sharedU = 0.0f;
+    float sharedV = 0.0f;
+    uint32_t sharedColor = 0xFFFFFFFFu;  // 0xAABBGGRR
+
     // Small things standing on the ground (a Placement's trees and rocks): a
     // shadow map with a wide bias draws them nearer the light (ShadowMap::lift)
     // so they still shade the ground round them. Never the ground itself,

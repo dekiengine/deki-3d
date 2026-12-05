@@ -547,10 +547,15 @@ public:
 
         const VertexLayout& l = mesh.layout;
         Point(kPosition, 3, gl::FLOAT, false, l.stride, l.positionOffset, 0.0f, 0.0f, 0.0f, 1.0f);
-        Point(kNormal, 3, gl::FLOAT, false, l.stride, l.normalOffset, 0.0f, 0.0f, 1.0f, 0.0f);
-        Point(kUV, 2, gl::FLOAT, false, l.stride, l.uvOffset, 0.0f, 0.0f, 0.0f, 1.0f);
+        // What the layout leaves out is the mesh's shared value at every vertex.
+        const Deki::Vector3& n = mesh.sharedNormal;
+        const uint32_t c = mesh.sharedColor;
+        Point(kNormal, 3, gl::FLOAT, false, l.stride, l.normalOffset, n.x, n.y, n.z, 0.0f);
+        Point(kUV, 2, gl::FLOAT, false, l.stride, l.uvOffset, mesh.sharedU, mesh.sharedV, 0.0f, 1.0f);
         // 0xAABBGGRR, which is R, G, B, A in memory.
-        Point(kColor, 4, gl::UNSIGNED_BYTE, true, l.stride, l.colorOffset, 1.0f, 1.0f, 1.0f, 1.0f);
+        Point(kColor, 4, gl::UNSIGNED_BYTE, true, l.stride, l.colorOffset, static_cast<float>(c & 255u) / 255.0f,
+              static_cast<float>((c >> 8) & 255u) / 255.0f, static_cast<float>((c >> 16) & 255u) / 255.0f,
+              static_cast<float>(c >> 24) / 255.0f);
         Point(kData0, 4, gl::UNSIGNED_BYTE, true, l.stride, l.dataOffset, 0.0f, 0.0f, 0.0f, 0.0f);
         Point(kData1, 4, gl::UNSIGNED_BYTE, true, l.stride, l.HasData() ? static_cast<int16_t>(l.dataOffset + 4) : -1,
               0.0f, 0.0f, 0.0f, 0.0f);

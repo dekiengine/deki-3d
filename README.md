@@ -385,6 +385,12 @@ Meshes and textures are uploaded once per `revision` (`Mesh3D::revision`,
 the built-in primitives set it; geometry built by hand with revision 0 is
 uploaded every draw.
 
+A mesh made anew every frame should be small, as every byte of it is copied
+on the way to the GPU. What all its corners share goes in the mesh, once, and
+not in every vertex: leave the attribute out of the layout and set
+`Mesh3D::sharedNormal`, `sharedU`, `sharedV` or `sharedColor`, which a shader
+then reads at every vertex. deki-grass's corners are three numbers this way.
+
 ### Platforms
 
 A platform gets the GPU backend when it provides `opengl`: its build then
