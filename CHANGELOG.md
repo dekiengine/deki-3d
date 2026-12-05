@@ -8,7 +8,7 @@ breaking change bumps the minor across the editor, the engine and every
 package together, so a package with no changes of its own is still released
 alongside one that has them.
 
-## Unreleased
+## 0.50.0
 
 ### Added
 - **A second mesh laid over the first**: a `MeshSourceComponent` gives one
@@ -264,6 +264,8 @@ alongside one that has them.
   impostor's picture comes in this way.
 
 ### Changed
+- `minEngine` 0.50.0: uses what is new in engine 0.50.0, so an older editor keeps
+  this package's previous version.
 - **The mesh shader's colours in 16 bits**: the colour, light, normal,
   shadow and cloud shade a mesh's pixel works with are `half` (deki-editor's
   compiler makes them OpenGL ES `mediump`), as are the varyings that carry
