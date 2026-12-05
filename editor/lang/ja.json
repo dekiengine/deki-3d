@@ -8,7 +8,7 @@
     "Pyramid": "ピラミッド",
     "Quad": "四角形",
     "Tint Color": "ティントカラー",
-    "Multiplies the mesh's own colours. White leaves them alone.": "メッシュ自体の色に乗算します。白ならそのままです。",
+    "Multiplies the mesh's own colours. White leaves them alone. Its alpha is how much of the mesh shows: under 255 it is laid over what is behind it, at 0 it is not drawn.": "メッシュ自体の色に乗算します。白ならそのままです。アルファはメッシュがどれだけ見えるかで、255 未満なら後ろのものに重ねて描き、0 なら描きません。",
     "Shading": "シェーディング",
     "Unlit": "ライティングなし",
     "VertexLit": "頂点ライティング",
@@ -65,9 +65,14 @@
     "What draws the meshes. Auto uses the GPU where the platform has OpenGL and the software rasteriser everywhere else. Software is the exact picture a board without a GPU shows, so choose it to preview one in the editor; GPU is far faster where there is one.": "メッシュを描画するものです。自動はプラットフォームに OpenGL があれば GPU を、なければソフトウェアラスタライザーを使います。ソフトウェアは GPU のないボードが表示するのとまったく同じ画像なので、エディターでそれをプレビューするときに選びます。GPU があるところでは GPU のほうがはるかに速くなります。",
     "What every target uses, unless its own card overrides it": "各ターゲットが使う値です。そのターゲットのカードで上書きしない限り適用されます",
     "all targets": "すべてのターゲット",
-    "Unlit is flat colour. Vertex lit shades each vertex by the scene's lights. Flat shades whole triangles, which is the faceted look. A scene without a Light draws every mesh unlit.": "ライティングなしは単色です。頂点ライティングはシーンのライトで頂点ごとに陰影を付けます。フラットは三角形全体に陰影を付け、角ばった見た目になります。Light のないシーンではすべてのメッシュがライティングなしで描画されます。",
-    "Bake": "ベイク",
-    "Needs a Mesh on the same object.": "同じオブジェクトにメッシュが必要です。",
-    "The pictures show the mesh as it is.": "画像は今のメッシュを写しています。",
-    "Bakes by itself once the mesh stops changing.": "メッシュの変更が止まると自動でベイクします。"
+    "Unlit is flat colour. Vertex lit shades each triangle by the scene's lights, from the normals of its corners. Flat shades each triangle from its own face, which is the faceted look. A scene without a Light draws every mesh unlit.": "ライティングなしは単色です。頂点ライティングは、角の法線をもとにシーンのライトで三角形ごとに陰影を付けます。フラットは三角形ごとにその面から陰影を付け、角ばった見た目になります。Light のないシーンではすべてのメッシュがライティングなしで描画されます。",
+    "Antialiasing": "アンチエイリアス",
+    "Off": "オフ",
+    "TwoSamples": "2 サンプル",
+    "FourSamples": "4 サンプル",
+    "GPU only, with Compose On GPU: draw the frame with several samples a pixel, which smooths the stairs along edges and the shimmer of thin things far off, such as trees and grass. On a GPU that resolves them as it writes each tile out (most handhelds and phones) it costs little; elsewhere, and in the editor, it is ignored.": "GPU のみ、GPU で合成がオンのとき: 1 ピクセルに複数のサンプルを取ってフレームを描きます。辺に沿った階段状のギザギザや、木や草のような遠くの細いもののちらつきがなめらかになります。各タイルを書き出すときにサンプルをまとめる GPU (ほとんどの携帯機やスマートフォン) ではコストはわずかです。それ以外の GPU とエディターでは無視されます。",
+    "General": "一般",
+    "Mesh Laid Over Component": "メッシュ重ね描きコンポーネント",
+    "Mesh Source Component": "メッシュソースコンポーネント",
+    "Mesh Stand In Component": "メッシュ代役コンポーネント"
 }

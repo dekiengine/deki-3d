@@ -8,7 +8,7 @@
     "Pyramid": "피라미드",
     "Quad": "쿼드",
     "Tint Color": "틴트 색상",
-    "Multiplies the mesh's own colours. White leaves them alone.": "메시 자체의 색상에 곱해집니다. 흰색이면 그대로 표시됩니다.",
+    "Multiplies the mesh's own colours. White leaves them alone. Its alpha is how much of the mesh shows: under 255 it is laid over what is behind it, at 0 it is not drawn.": "메시 자체의 색상에 곱해집니다. 흰색이면 그대로 표시됩니다. 알파는 메시가 얼마나 보이는지이며, 255 미만이면 뒤에 있는 것 위에 겹쳐 그리고, 0이면 그리지 않습니다.",
     "Shading": "셰이딩",
     "Unlit": "언릿",
     "VertexLit": "버텍스 릿",
@@ -65,9 +65,14 @@
     "What draws the meshes. Auto uses the GPU where the platform has OpenGL and the software rasteriser everywhere else. Software is the exact picture a board without a GPU shows, so choose it to preview one in the editor; GPU is far faster where there is one.": "메시를 그리는 것입니다. 자동은 플랫폼에 OpenGL이 있으면 GPU를, 그 밖에는 소프트웨어 래스터라이저를 씁니다. 소프트웨어는 GPU가 없는 보드가 보여 주는 그림과 똑같으므로, 에디터에서 그것을 미리 볼 때 고르세요. GPU가 있는 곳에서는 GPU가 훨씬 빠릅니다.",
     "What every target uses, unless its own card overrides it": "모든 타깃이 쓰는 값으로, 해당 타깃의 카드에서 덮어쓰지 않는 한 적용됩니다",
     "all targets": "모든 타깃",
-    "Unlit is flat colour. Vertex lit shades each vertex by the scene's lights. Flat shades whole triangles, which is the faceted look. A scene without a Light draws every mesh unlit.": "언릿은 단색입니다. 버텍스 릿은 씬의 라이트로 버텍스마다 음영을 줍니다. 플랫은 삼각형 전체에 음영을 주어 각진 모습이 됩니다. Light가 없는 씬에서는 모든 메시를 언릿으로 그립니다.",
-    "Bake": "베이크",
-    "Needs a Mesh on the same object.": "같은 오브젝트에 메시가 필요합니다.",
-    "The pictures show the mesh as it is.": "그림이 지금의 메시를 보여 줍니다.",
-    "Bakes by itself once the mesh stops changing.": "메시 변경이 멈추면 자동으로 베이크합니다."
+    "Unlit is flat colour. Vertex lit shades each triangle by the scene's lights, from the normals of its corners. Flat shades each triangle from its own face, which is the faceted look. A scene without a Light draws every mesh unlit.": "언릿은 단색입니다. 버텍스 릿은 꼭짓점의 노멀로 씬의 라이트에 따라 삼각형마다 음영을 줍니다. 플랫은 삼각형마다 자체 면으로 음영을 주어 각진 모습이 됩니다. Light가 없는 씬에서는 모든 메시를 언릿으로 그립니다.",
+    "Antialiasing": "안티에일리어싱",
+    "Off": "끄기",
+    "TwoSamples": "2 샘플",
+    "FourSamples": "4 샘플",
+    "GPU only, with Compose On GPU: draw the frame with several samples a pixel, which smooths the stairs along edges and the shimmer of thin things far off, such as trees and grass. On a GPU that resolves them as it writes each tile out (most handhelds and phones) it costs little; elsewhere, and in the editor, it is ignored.": "GPU 전용, GPU에서 합성이 켜져 있을 때: 픽셀 하나에 샘플 여러 개로 프레임을 그려, 가장자리를 따라 생기는 계단 현상과 나무나 풀처럼 멀리 있는 가는 것의 반짝임을 부드럽게 합니다. 각 타일을 써 낼 때 샘플을 합치는 GPU(대부분의 휴대용 기기와 휴대폰)에서는 비용이 적고, 그 밖의 곳과 에디터에서는 무시됩니다.",
+    "General": "일반",
+    "Mesh Laid Over Component": "메시 겹쳐 그리기 컴포넌트",
+    "Mesh Source Component": "메시 소스 컴포넌트",
+    "Mesh Stand In Component": "메시 대역 컴포넌트"
 }
