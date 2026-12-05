@@ -15,6 +15,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -838,6 +839,56 @@ float4 Shade(Fragment f)
     EXPECT_EQ(centre[0], 0);
     EXPECT_NEAR(centre[1], 128, 1);
     EXPECT_EQ(centre[2], 0);
+}
+
+// A coat (Material3D::coat) is the solid's own triangles drawn again, laid
+// over it by another shader: it shows all over the solid, as much as the
+// corners' alpha says, which a Shade reads as f.albedo.a on a mesh without
+// a texture.
+TEST(GLBackend, ACoatShowsOverTheSolidItLiesOn)
+{
+    REQUIRE_GPU(gpu);
+    const DekiRendering::ShaderAsset shader = Shader(R"(
+float4 Shade(Fragment f)
+{
+    return float4(0.0, 1.0, 0.0, f.albedo.a);
+}
+)");
+    const auto centreOf = [&](uint32_t alpha)
+    {
+        Cube cube = MakeCube();
+        for (VertexPNTC& vertex : cube.vertices)
+        {
+            vertex.color = (vertex.color & 0x00FFFFFFu) | alpha << 24;
+        }
+        // The same triangles twice: the solid, then its coat.
+        Submesh3D parts[2] = { cube.sub, cube.sub };
+        parts[1].materialIndex = 1;
+        cube.mesh.submeshes = parts;
+        cube.mesh.submeshCount = 2;
+        Material3D materials[2];
+        materials[0].tint = 0xFF0000FFu;  // red
+        materials[1].shader = &shader;
+        materials[1].opacity = 0.999f;
+        materials[1].coat = true;
+        const View v = CornerView(0.3f);
+        std::vector<uint8_t> fb = Background(Deki::ColorFormat::ARGB8888);
+        gpu.backend->BeginFrame(fb.data(), kSize, kSize, Deki::ColorFormat::ARGB8888, {});
+        gpu.backend->DrawMesh(cube.mesh, materials, 2, v.mvp, v.normalMatrix, v.model);
+        gpu.backend->EndFrame();
+        std::array<int, 3> centre;
+        ReadPixel(fb, Deki::ColorFormat::ARGB8888, static_cast<size_t>(kSize / 2) * kSize + kSize / 2, centre.data());
+        return centre;
+    };
+    const std::array<int, 3> shown = centreOf(255);
+    EXPECT_LT(shown[0], 8) << "the coat hides the solid where its corners are whole";
+    EXPECT_GT(shown[1], 247);
+    const std::array<int, 3> clear = centreOf(0);
+    EXPECT_LT(clear[1], 8) << "and none of it shows where they are clear";
+    EXPECT_GT(clear[0], 100);
+    const std::array<int, 3> half = centreOf(128);
+    EXPECT_GT(half[1], 100) << "half of it between";
+    EXPECT_LT(half[1], 156);
 }
 
 // The shader's own switch (Material3D::shaderVariant) is written into its

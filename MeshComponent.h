@@ -129,6 +129,12 @@ public:
     /// parts at its own detail. Everything else is as ResolveAt gives it.
     const Deki3D::Mesh3D* ResolveSeen(const Deki3D::MeshView& view, float pixelsAcross) const;
 
+    /// A second mesh laid over the first as `view` sees it, and its
+    /// materials: a MeshSourceComponent's on the same object
+    /// (ProvideLaidOver), else a MeshLaidOverComponent's; null without one.
+    const Deki3D::Mesh3D* ResolveLaidOver(const Deki3D::MeshView& view, float pixelsAcross,
+                                          const Deki3D::Material3D*& outMaterials, uint16_t& outCount) const;
+
     /// The materials of the mesh a MeshSourceComponent on the same object
     /// provides, and how many; null when the object has no source.
     const Deki3D::Material3D* SourceMaterials(uint16_t& outCount) const;

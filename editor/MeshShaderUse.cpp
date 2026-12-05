@@ -629,7 +629,10 @@ float3 LightAt(float3 position, float3 normal)
 struct Fragment
 {
     half4 base;       // what the shading model draws: albedo times the light
-    half4 albedo;     // before the light: the texel, or vertex colour times tint
+    // Before the light: the texel, or vertex colour times tint. Its alpha
+    // is how much of the mesh is there: the texel's, and without a texture
+    // the corners' own.
+    half4 albedo;
     float2 uv;
     half3 normal;     // world space: the vertex normal, or the face's when flat
     half3 light;      // the shading model's light per channel, 0 to 2 (1 the colour as it is)
@@ -793,7 +796,9 @@ Varyings VertexMain(VertexIn v)
 float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
 {
     half4 colour = i.color * half4(uTint);
-    half coverage = half(1.0);
+    // How much of the mesh is there: a texture's alpha, and without a
+    // texture the corners' own (uTexMode is written into the program).
+    half coverage = uTexMode == 0 ? colour.a : half(1.0);
     // Divided only in a program made for affine texturing (uAffine is
     // written into it): any other reads the uv alone.
     float2 uv = i.uvw.xy;
@@ -928,7 +933,9 @@ float4 FragmentMain(Varyings i, bool frontFacing : SV_IsFrontFace) : SV_Target0
     const half shows = uLaidOver != 0 ? saturate(shadedShows.a) : half(1.0);
 #else
     const half3 shaded = base.rgb;
-    const half shows = half(1.0);
+    // Without a Shade, a material laid over shows as much of each pixel as
+    // there is of the mesh there: its texture's alpha, or its corners'.
+    const half shows = uLaidOver != 0 ? coverage : half(1.0);
 #endif
     // The haze over it; solid unless the material is laid over what is
     // drawn already, its colour then already multiplied by how much shows.

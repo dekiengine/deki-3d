@@ -195,6 +195,12 @@ struct Material3D
     // after it, as water does the sky and the rain beyond it: it writes
     // depth where it is drawn, however little of it shows there.
     bool hides = false;
+    // A coat on a solid drawn with the same corners: some of a mesh's own
+    // triangles drawn a second time, laid over the first (opacity below 1).
+    // It is drawn a hair nearer the eye, so the solid under it neither hides
+    // it nor flickers through it, and casts no shadow of its own. The GPU
+    // only: the software rasteriser leaves it out.
+    bool coat = false;
 
     // A GPU shader drawing this material (deki-rendering's ShaderAsset), and
     // what it reads as uParams and uColor. The software rasteriser draws the

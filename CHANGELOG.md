@@ -11,6 +11,22 @@ alongside one that has them.
 ## Unreleased
 
 ### Added
+- **A second mesh laid over the first**: a `MeshSourceComponent` gives one
+  with `ProvideLaidOver`, and any component beside a Mesh as a
+  `MeshLaidOverComponent`. It is drawn after the batch's solid meshes and
+  its ground, with the other meshes laid over what is behind them, in
+  materials of its own that the Mesh's tint, shading and shader are not
+  put on. For the feet of what stands in a ground, drawn again as the
+  ground (deki-placement's Ground Blend). A GPU's to draw.
+- **A coat**: `Material3D::coat` marks a material that draws a solid's own
+  triangles a second time, laid over it. It is drawn a hair nearer the eye
+  (a polygon offset), so the solid under it neither hides it nor flickers
+  through it, and it casts no shadow. The software rasteriser leaves it
+  out.
+- **A mesh without a texture is laid over by its corners' alpha**: a
+  shader's `f.albedo.a` is then the corners' own alpha (it was 1), and a
+  material laid over without a shader shows as much of each pixel as its
+  texture's or its corners' alpha says (it showed all of it).
 - **A mesh says once what all its corners share**: `Mesh3D` takes
   `sharedNormal`, `sharedU`, `sharedV` and `sharedColor`, what a GPU shader
   reads for an attribute the mesh's layout leaves out. A mesh made anew

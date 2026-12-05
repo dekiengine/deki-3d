@@ -87,6 +87,26 @@ public:
     /// MeshComponent's tint, shading and shader go on top of them.
     virtual const Material3D* ProvideMaterials(uint16_t& outCount) = 0;
 
+    /// A second mesh, laid over the first as `view` sees it: drawn after the
+    /// batch's solid meshes and its ground, with the other meshes laid over
+    /// what is behind them. The feet of what stands in a ground, drawn again
+    /// as the ground, say (Material3D::coat). It is in the first mesh's
+    /// space, with corners and materials of its own, and its materials are
+    /// drawn as they are given: the MeshComponent's tint, shading and shader
+    /// are not put on them. Null for none. The camera's view alone asks, on
+    /// a GPU; what it returns stays as it is until the next call. A
+    /// component that makes no mesh of its own lays one over a Mesh's as a
+    /// MeshLaidOverComponent.
+    virtual const Mesh3D* ProvideLaidOver(const MeshView& view, float pixelsAcross, const Material3D*& outMaterials,
+                                          uint16_t& outCount)
+    {
+        (void)view;
+        (void)pixelsAcross;
+        outMaterials = nullptr;
+        outCount = 0;
+        return nullptr;
+    }
+
     /// Whether the mesh is a backdrop, as a sky is: behind everything else.
     /// A backdrop is drawn after the other meshes of its batch, so a GPU
     /// skips its pixels that they hide, and it casts no shadows.

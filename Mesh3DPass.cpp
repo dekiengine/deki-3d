@@ -1403,6 +1403,40 @@ void Mesh3DPass::Execute(Deki::Object* obj, DekiRendering::RenderContext& ctx)
     // what they hide, which it cannot once that is drawn.
     const bool overlay = drawsMesh && mesh->IsOverlay();
     const bool backdropped = drawsMesh && mesh->IsBackdrop();
+    // A second mesh its source lays over it (ProvideLaidOver: the feet of
+    // what stands in a ground, drawn again as the ground) waits with the
+    // others laid over, its materials as the source gives them. A GPU's to
+    // draw.
+    if (drawsMesh && onGpu && !overlay && !backdropped)
+    {
+        const Material3D* overMaterials = nullptr;
+        uint16_t overCount = 0;
+        const Mesh3D* over = mesh->ResolveLaidOver(view, pixelsAcross, overMaterials, overCount);
+        if (over && over->submeshCount > 0 && overMaterials && overCount > 0)
+        {
+            if (m_LaidOverCount == m_LaidOver.size())
+            {
+                m_LaidOver.emplace_back();
+            }
+            Backdrop& laid = m_LaidOver[m_LaidOverCount++];
+            laid.geometry = over;
+            laid.object = obj;
+            laid.parts.clear();
+            laid.materials.assign(overMaterials, overMaterials + overCount);
+            for (Material3D& material : laid.materials)
+            {
+                // Unlit where the mesh under it is, as in a scene without a Light.
+                material.shading = shading == ShadingModel::Unlit ? shading : material.shading;
+            }
+            laid.mvp = Mul(m_ViewProjection, model);
+            laid.normalMatrix = normalMatrix;
+            laid.model = model;
+            float w = 1.0f;
+            TransformPoint(laid.mvp, (over->boundsMin + over->boundsMax) * 0.5f, w);
+            laid.distance = w;
+            m_Pending = true;
+        }
+    }
     bool laidOver = false;
     for (size_t i = 0; drawsMesh && !overlay && !backdropped && i < m_Materials.size(); ++i)
     {

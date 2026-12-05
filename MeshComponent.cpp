@@ -4,6 +4,7 @@
 
 #include "Mesh3DBackend.h"  // NextRevision
 #include "MeshSourceComponent.h"
+#include "MeshLaidOverComponent.h"
 #include "MeshStandInComponent.h"
 
 #include <deki/Object.h>
@@ -107,6 +108,7 @@ void BuildPyramid(PrimitiveStorage& s)
 
 MeshSourceComponent::~MeshSourceComponent() = default;
 MeshStandInComponent::~MeshStandInComponent() = default;
+MeshLaidOverComponent::~MeshLaidOverComponent() = default;
 
 MeshComponent::MeshComponent() = default;
 
@@ -202,6 +204,33 @@ const Deki3D::Mesh3D* MeshComponent::ResolveSeen(const Deki3D::MeshView& view, f
     const Deki::Object* owner = GetOwner();
     const MeshSourceComponent* source = owner ? owner->GetComponent<MeshSourceComponent>() : nullptr;
     return source ? const_cast<MeshSourceComponent*>(source)->ProvideMeshSeen(view, pixelsAcross) : Resolve();
+}
+
+const Deki3D::Mesh3D* MeshComponent::ResolveLaidOver(const Deki3D::MeshView& view, float pixelsAcross,
+                                                     const Deki3D::Material3D*& outMaterials, uint16_t& outCount) const
+{
+    outMaterials = nullptr;
+    outCount = 0;
+    const Deki::Object* owner = GetOwner();
+    if (!owner)
+    {
+        return nullptr;
+    }
+    // The source's own first, then a component's that lays one over any mesh.
+    if (const MeshSourceComponent* source = owner->GetComponent<MeshSourceComponent>())
+    {
+        const Mesh3D* over =
+            const_cast<MeshSourceComponent*>(source)->ProvideLaidOver(view, pixelsAcross, outMaterials, outCount);
+        if (over)
+        {
+            return over;
+        }
+    }
+    if (const MeshLaidOverComponent* lays = owner->GetComponent<MeshLaidOverComponent>())
+    {
+        return const_cast<MeshLaidOverComponent*>(lays)->ProvideLaidOver(view, pixelsAcross, outMaterials, outCount);
+    }
+    return nullptr;
 }
 
 const Deki3D::Material3D* MeshComponent::SourceMaterials(uint16_t& outCount) const

@@ -27,6 +27,7 @@
 #include "Mesh3DPass.h"
 #include "MeshComponent.h"
 #include "MeshSourceComponent.h"
+#include "MeshLaidOverComponent.h"
 #include "MeshStandInComponent.h"
 #include "Raster3D.h"
 #endif

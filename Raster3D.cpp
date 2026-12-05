@@ -937,6 +937,12 @@ void Raster3D::DrawMesh(const Mesh3D& mesh, const Material3D* materials, uint16_
     {
         const Submesh3D& sub = mesh.submeshes[s];
         const uint32_t triangles = sub.indexCount / 3;
+        // A coat is laid over its solid, which is a GPU's to do: drawn solid
+        // here it would hide the solid instead.
+        if (materials && sub.materialIndex < materialCount && materials[sub.materialIndex].coat)
+        {
+            continue;
+        }
         // A part out of view, as a whole mesh is: a model of many parts
         // (a building, a level) seen from inside has most of them behind or
         // beside the camera.

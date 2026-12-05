@@ -38,6 +38,13 @@ hardware FPU that means emulation is only paid at vertex rate.
   (`ProvideMeshSeen`, a `MeshView`), so a mesh in parts can draw each at its
   own detail and leave out those off the screen. While shadows are drawn the
   view is the light's, the detail still the camera's.
+- A second mesh can be laid over a Mesh's: a `MeshSourceComponent` gives one
+  with `ProvideLaidOver`, and any other component beside the Mesh as a
+  `MeshLaidOverComponent`. It is drawn after the solid meshes and the
+  ground, in materials of its own. A material that draws a solid's own
+  triangles again says so with `Material3D::coat`, and is drawn a hair
+  nearer the eye so the two do not flicker: the foot of a rock drawn a
+  second time as the ground it stands in (deki-placement's Ground Blend).
 
 ## Lights
 
@@ -291,7 +298,9 @@ shader's `Shade` gives as alpha for each pixel): it is drawn after the solid
 meshes, the farthest first, and hides nothing drawn after it. At 0 it is not
 drawn at all, so a mesh faded out costs nothing. A component fades a mesh in
 and out this way (deki-sky's Night Glow does). The software rasteriser draws
-every mesh solid, and skips one at 0.
+every mesh solid, and skips one at 0. Without a shader, a mesh laid over
+shows as much of each pixel as there is of it there: its texture's alpha,
+or without a texture its corners' own, which a shader reads as `f.albedo.a`.
 
 ### Shaders
 

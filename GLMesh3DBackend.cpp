@@ -1757,6 +1757,11 @@ void GLMesh3DBackend::DrawShadowCaster(int slot, const Mesh3D& mesh, const Mater
         }
         const Material3D material =
             (materials && sub.materialIndex < materialCount) ? materials[sub.materialIndex] : Material3D{};
+        // A coat casts nothing of its own: the solid under it has.
+        if (material.coat)
+        {
+            continue;
+        }
         // The mesh's own program, so its shader moves the vertices as when
         // it is drawn; unlit, which samples no shadow map.
         GLDevice::Variant variant;
@@ -2458,6 +2463,7 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
     m_HasData = mesh.layout.HasData();
     m_MeshUniformsOn = nullptr;
 
+    bool coated = false;  // Material3D::coat: nearer by a polygon offset
     for (uint16_t s = 0; s < mesh.submeshCount; ++s)
     {
         const Submesh3D& sub = mesh.submeshes[s];
@@ -2663,6 +2669,22 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
             gl.Disable(gl::BLEND);
             gl.DepthMask(m_Config.depthWrite ? gl::kTrue : gl::kFalse);
         }
+        // A coat is the solid's own triangles again, at the solid's own
+        // depth: nearer by a step of the depth buffer and a slope's worth,
+        // it passes the depth test all over and never in patches.
+        if (material.coat != coated)
+        {
+            coated = material.coat;
+            if (coated)
+            {
+                gl.Enable(gl::POLYGON_OFFSET_FILL);
+                gl.PolygonOffset(-1.0f, -2.0f);
+            }
+            else
+            {
+                gl.Disable(gl::POLYGON_OFFSET_FILL);
+            }
+        }
         const Texture3D* tex = material.texture;
         if (tex && tex->Valid())
         {
@@ -2710,6 +2732,10 @@ void GLMesh3DBackend::DrawMesh(const Mesh3D& mesh, const Material3D* materials, 
         }
         ++(m_Mirror ? m_Stats.mirrorDraws : m_Stats.draws);
         (m_Mirror ? m_Stats.mirrorTriangles : m_Stats.triangles) += static_cast<uint32_t>(count / 3);
+    }
+    if (coated)
+    {
+        gl.Disable(gl::POLYGON_OFFSET_FILL);
     }
     // The frame's own meshes: the mirror image is not the frame.
     m_Drawn = m_Drawn || !m_Mirror;
