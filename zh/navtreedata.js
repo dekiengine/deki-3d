@@ -32,12 +32,14 @@ var NAVTREE =
       [ "MeshComponent", "index.html#c-meshcomponent", null ]
     ] ],
     [ "更新日志", "index.html#changelog", [
-      [ "0.40.0", "index.html#autotoc_md0", null ],
+      [ "0.50.0", "index.html#autotoc_md0", null ],
       [ "Added", "index.html#autotoc_md1", null ],
       [ "Changed", "index.html#autotoc_md2", null ],
       [ "Fixed", "index.html#autotoc_md3", null ],
-      [ "0.30.3", "index.html#autotoc_md4", null ],
-      [ "Changed", "index.html#autotoc_md5", null ]
+      [ "0.40.0", "index.html#autotoc_md4", null ],
+      [ "Added", "index.html#autotoc_md5", null ],
+      [ "Changed", "index.html#autotoc_md6", null ],
+      [ "Fixed", "index.html#autotoc_md7", null ]
     ] ]
   ] ]
 ];
