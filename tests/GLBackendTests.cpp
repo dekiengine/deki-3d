@@ -684,6 +684,20 @@ TEST(GLBackend, TheProfilerSeesWhatTheGpuSpentOnEachStage)
     const View view = CornerView(0.3f);
 
     Profiler::Enable([]() -> uint64_t { return 1; });
+    if (DekiGL::SharedContext()->IsES())
+    {
+        // On OpenGL ES (Linux's context, as a handheld's) a game's first
+        // frames are never timed: the Mali faulted when they were.
+        Draw(*gpu.backend, cube.mesh, material, view, Deki::ColorFormat::ARGB8888, {});
+        Profiler::CountFrame();
+        Draw(*gpu.backend, cube.mesh, material, view, Deki::ColorFormat::ARGB8888, {});
+        uint32_t none = 0;
+        EXPECT_TRUE(Profiler::TakeGpu(none).empty()) << "nothing timed in the frames it lets settle";
+        while (Profiler::FrameNumber() < DekiGL::GpuTimer::kSettleFrames)
+        {
+            Profiler::CountFrame();
+        }
+    }
     for (int frame = 0; frame < 6; ++frame)
     {
         Draw(*gpu.backend, cube.mesh, material, view, Deki::ColorFormat::ARGB8888, {});
