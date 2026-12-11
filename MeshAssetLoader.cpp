@@ -10,6 +10,7 @@
 
 #include <deki/assets/AssetManager.h>
 
+#include <memory>
 #include <vector>
 
 namespace Deki3D
@@ -33,22 +34,20 @@ void Deki3DRegisterMeshLoader()
         // Part by part into the mesh's own buffers, never the whole file
         // besides: loading takes the mesh's size and no more, which is what
         // the build's check of a board's memory counts.
-        auto* mesh = new MeshAsset();
+        auto mesh = std::make_unique<MeshAsset>();
         if (mesh->LoadFromFile(path))
         {
-            return mesh;
+            return mesh.release();
         }
-        delete mesh;
         return nullptr;
     };
     auto memLoader = [](const uint8_t* data, size_t size) -> void*
     {
-        auto* mesh = new MeshAsset();
+        auto mesh = std::make_unique<MeshAsset>();
         if (mesh->LoadFromMemory(data, size))
         {
-            return mesh;
+            return mesh.release();
         }
-        delete mesh;
         return nullptr;
     };
     auto unloader = [](void* asset) { delete static_cast<MeshAsset*>(asset); };

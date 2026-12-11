@@ -1025,7 +1025,7 @@ void Mesh3DPass::DrawShadows()
     }
 }
 
-void Mesh3DPass::GatherLights(const Deki::Object* sceneObject)
+void Mesh3DPass::GatherLights([[maybe_unused]] const Deki::Object* sceneObject)
 {
     DEKI_PROFILE_SCOPE_C("rendering", "3D lights");
     m_Config.ambient = Deki::Vector3(0.0f, 0.0f, 0.0f);
@@ -1034,7 +1034,6 @@ void Mesh3DPass::GatherLights(const Deki::Object* sceneObject)
     m_ShadowLights.clear();
 #ifndef DEKI_FEATURE_LIGHTS
     // No scene of this build has a Light (deki-rendering's RenderingFeatures.h).
-    (void)sceneObject;
     m_Lit = false;
 #else
     static std::vector<const DekiRendering::Light*> s_Found;
@@ -1241,9 +1240,8 @@ void Mesh3DPass::Flush()
     m_Backend->BeginFrame(m_Buffer, m_Width, m_Height, m_Format, m_Config);
 }
 
-void Mesh3DPass::PreExecute(Deki::Object* obj, DekiRendering::RenderContext& ctx)
+void Mesh3DPass::PreExecute(Deki::Object* obj, [[maybe_unused]] DekiRendering::RenderContext& ctx)
 {
-    (void)ctx;
     if (!m_Started && obj)
     {
         Start(obj);
@@ -1261,10 +1259,9 @@ void Mesh3DPass::PreExecute(Deki::Object* obj, DekiRendering::RenderContext& ctx
     Flush();
 }
 
-void Mesh3DPass::Execute(Deki::Object* obj, DekiRendering::RenderContext& ctx)
+void Mesh3DPass::Execute(Deki::Object* obj, [[maybe_unused]] DekiRendering::RenderContext& ctx)
 {
     DEKI_PROFILE_SCOPE_C("rendering", "3D mesh");
-    (void)ctx;
     if (!m_Started && obj)
     {
         Start(obj);
@@ -1696,10 +1693,9 @@ void Mesh3DPass::BuildMaterials(const MeshComponent& mesh, ShadingModel shading)
     }
 }
 
-void Mesh3DPass::EndFrame(DekiRendering::RenderContext& ctx)
+void Mesh3DPass::EndFrame([[maybe_unused]] DekiRendering::RenderContext& ctx)
 {
     DEKI_PROFILE_SCOPE_C("rendering", "3D end frame");
-    (void)ctx;
     if (!m_Active)
     {
         return;

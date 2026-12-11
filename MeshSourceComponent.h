@@ -66,20 +66,15 @@ public:
     /// cheaper mesh for a small one gives it here; without one, this gives
     /// the whole mesh. What it returns stays as it is until the next call,
     /// so one source can be drawn at several sizes in a frame.
-    virtual const Mesh3D* ProvideMeshAt(float pixelsAcross)
-    {
-        (void)pixelsAcross;
-        return ProvideMesh();
-    }
+    virtual const Mesh3D* ProvideMeshAt([[maybe_unused]] float pixelsAcross) { return ProvideMesh(); }
 
     /// The mesh to draw as `view` sees it, `pixelsAcross` as ProvideMeshAt
     /// says. A source whose parts each have their own detail picks it from
     /// how far each is from the eye, and may leave out a part outside the
     /// view; without parts, this gives ProvideMeshAt(pixelsAcross). What it
     /// returns stays as it is until the next call.
-    virtual const Mesh3D* ProvideMeshSeen(const MeshView& view, float pixelsAcross)
+    virtual const Mesh3D* ProvideMeshSeen([[maybe_unused]] const MeshView& view, float pixelsAcross)
     {
-        (void)view;
         return ProvideMeshAt(pixelsAcross);
     }
 
@@ -97,11 +92,9 @@ public:
     /// a GPU; what it returns stays as it is until the next call. A
     /// component that makes no mesh of its own lays one over a Mesh's as a
     /// MeshLaidOverComponent.
-    virtual const Mesh3D* ProvideLaidOver(const MeshView& view, float pixelsAcross, const Material3D*& outMaterials,
-                                          uint16_t& outCount)
+    virtual const Mesh3D* ProvideLaidOver([[maybe_unused]] const MeshView& view, [[maybe_unused]] float pixelsAcross,
+                                          const Material3D*& outMaterials, uint16_t& outCount)
     {
-        (void)view;
-        (void)pixelsAcross;
         outMaterials = nullptr;
         outCount = 0;
         return nullptr;
@@ -125,43 +118,23 @@ public:
 
     /// The haze a backdrop gives the scene: a sky's colour at the horizon, so
     /// far things fade into the sky behind them. False for none.
-    virtual bool ProvideHaze(Haze3D& out) const
-    {
-        (void)out;
-        return false;
-    }
+    virtual bool ProvideHaze([[maybe_unused]] Haze3D& out) const { return false; }
 
     /// The shade a backdrop's clouds cast on the scene: the directional
     /// lights reach the ground through it. False for none.
-    virtual bool ProvideCloudShade(CloudShade3D& out) const
-    {
-        (void)out;
-        return false;
-    }
+    virtual bool ProvideCloudShade([[maybe_unused]] CloudShade3D& out) const { return false; }
 
     /// How wet the scene's surfaces are and how much snow lies on them, a
     /// backdrop's weather. False for none.
-    virtual bool ProvideWeather(Weather3D& out) const
-    {
-        (void)out;
-        return false;
-    }
+    virtual bool ProvideWeather([[maybe_unused]] Weather3D& out) const { return false; }
 
     /// The wind a backdrop gives the scene: which way and how hard it blows
     /// now (Wind3D). False for none.
-    virtual bool ProvideWind(Wind3D& out) const
-    {
-        (void)out;
-        return false;
-    }
+    virtual bool ProvideWind([[maybe_unused]] Wind3D& out) const { return false; }
 
     /// The colour grade a backdrop gives the frame: a sky's look. False for
     /// none.
-    virtual bool ProvideGrade(Grade3D& out) const
-    {
-        (void)out;
-        return false;
-    }
+    virtual bool ProvideGrade([[maybe_unused]] Grade3D& out) const { return false; }
 };
 
 }  // namespace Deki3D

@@ -299,26 +299,17 @@ public:
     /// a map that may change every frame. True when the map still holds
     /// what `key` says, drawn in an earlier frame: then nothing need be drawn
     /// into it. Otherwise it is made empty, ready for DrawShadowCaster.
-    virtual bool KeepsShadowMap(int slot, uint64_t key)
-    {
-        (void)slot;
-        (void)key;
-        return false;
-    }
+    virtual bool KeepsShadowMap([[maybe_unused]] int slot, [[maybe_unused]] uint64_t key) { return false; }
 
     /// Draws `mesh` into shadow map `slot` of the batch's config, depth only:
     /// a shadow caster as its light sees it. Called after BeginFrame and before
     /// its first DrawMesh, for each caster and each map; the maps then hold
     /// for every batch of the frame. Each material's shader moves the vertices
     /// and its texture cuts holes, as when the mesh is drawn.
-    virtual void DrawShadowCaster(int slot, const Mesh3D& mesh, const Material3D* materials, uint16_t materialCount,
-                                  const Deki::Mat4& model)
+    virtual void DrawShadowCaster([[maybe_unused]] int slot, [[maybe_unused]] const Mesh3D& mesh,
+                                  [[maybe_unused]] const Material3D* materials, [[maybe_unused]] uint16_t materialCount,
+                                  [[maybe_unused]] const Deki::Mat4& model)
     {
-        (void)slot;
-        (void)mesh;
-        (void)materials;
-        (void)materialCount;
-        (void)model;
     }
 
     /// What it drew since the last time this was asked, for the stats of a
@@ -331,7 +322,7 @@ public:
     virtual bool TimesDraws() const { return false; }
     /// Names the object whose meshes the draws from here on are, for the
     /// draw times.
-    virtual void NameDraws(const char* object) { (void)object; }
+    virtual void NameDraws([[maybe_unused]] const char* object) {}
     /// The draws this frame has timed so far, in the order drawn; null when
     /// it times none.
     virtual const std::vector<DrawTime>* DrawTimesSoFar() const { return nullptr; }
@@ -346,7 +337,7 @@ public:
     /// first DrawMesh of the frame itself; every DrawMesh up to EndMirror
     /// goes into it, its `mvp` through the mirrored camera. `eye` is where
     /// that camera is: the frame's, mirrored.
-    virtual void BeginMirror(const Deki::Vector3& eye) { (void)eye; }
+    virtual void BeginMirror([[maybe_unused]] const Deki::Vector3& eye) {}
     virtual void EndMirror() {}
 
     /// Whether this backend keeps a reflection probe (BeginProbeFace): the
@@ -356,19 +347,11 @@ public:
     /// 1 -X, 2 +Z, 3 -Z, 4 +Y (up), each kProbeFace square, 90 degrees
     /// across (the shaders' ProbeAt). Called after BeginFrame and before the
     /// frame's first DrawMesh; every DrawMesh up to EndProbeFace goes into it.
-    virtual void BeginProbeFace(int face, const Deki::Vector3& eye)
-    {
-        (void)face;
-        (void)eye;
-    }
+    virtual void BeginProbeFace([[maybe_unused]] int face, [[maybe_unused]] const Deki::Vector3& eye) {}
     virtual void EndProbeFace() {}
     /// Where the probe was taken from, for the frame's shaders; `ready` once
     /// every face has been drawn.
-    virtual void SetProbePlace(const Deki::Vector3& place, bool ready)
-    {
-        (void)place;
-        (void)ready;
-    }
+    virtual void SetProbePlace([[maybe_unused]] const Deki::Vector3& place, [[maybe_unused]] bool ready) {}
     /// A probe face's side, in pixels.
     static constexpr int kProbeFace = 256;
     /// Its faces: the four round and the one up.
@@ -386,11 +369,9 @@ public:
     /// it is now, RGBA8, rows packed, top row first. False for a backend that
     /// draws straight into the frame (the software rasteriser), whose drawing
     /// shows in the frame itself.
-    virtual bool ReadTarget(std::vector<uint8_t>& rgba, int32_t& width, int32_t& height)
+    virtual bool ReadTarget([[maybe_unused]] std::vector<uint8_t>& rgba, [[maybe_unused]] int32_t& width,
+                            [[maybe_unused]] int32_t& height)
     {
-        (void)rgba;
-        (void)width;
-        (void)height;
         return false;
     }
 };

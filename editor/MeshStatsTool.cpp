@@ -38,12 +38,9 @@ public:
     }
     const char* GetInputSchema() const override { return R"json({"type":"object","properties":{}})json"; }
 
-    bool Run(const CliToolContext& context, const std::string& argsJson, std::string& resultJson,
-             std::string& error) override
+    bool Run([[maybe_unused]] const CliToolContext& context, [[maybe_unused]] const std::string& argsJson,
+             std::string& resultJson, [[maybe_unused]] std::string& error) override
     {
-        (void)context;
-        (void)argsJson;
-        (void)error;
         Deki3D::MeshFrameStats stats[4];
         const int count = Deki3D::LastMeshStats(stats, 4);
         json pictures = json::array();
@@ -84,11 +81,9 @@ public:
         return R"json({"type":"object","properties":{"limit":{"type":"integer","description":"Draws to list, the costliest first (default 40)."}}})json";
     }
 
-    bool Run(const CliToolContext& context, const std::string& argsJson, std::string& resultJson,
-             std::string& error) override
+    bool Run([[maybe_unused]] const CliToolContext& context, const std::string& argsJson, std::string& resultJson,
+             [[maybe_unused]] std::string& error) override
     {
-        (void)context;
-        (void)error;
         const json args = json::parse(argsJson.empty() ? "{}" : argsJson, nullptr, false);
         const size_t limit = args.is_object() && args.contains("limit") && args["limit"].is_number_integer()
                                  ? static_cast<size_t>(std::max(args["limit"].get<int>(), 0))

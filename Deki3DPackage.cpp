@@ -25,7 +25,7 @@ using namespace Deki3D;
 
 extern "C"
 {
-    DEKI_3D_API int Deki3DEnsureRegistered(void)
+    DEKI_3D_API int Deki3DEnsureRegistered()
     {
         if (s_Deki3DRegistered)
         {
@@ -36,12 +36,12 @@ extern "C"
         return ::Deki3DGetAutoComponentCount();
     }
 
-    DEKI_PLUGIN_API const char* DekiPluginGetName(void)
+    DEKI_PLUGIN_API const char* DekiPluginGetName()
     {
         return "Deki 3D Package";
     }
 
-    DEKI_PLUGIN_API const char* DekiPluginGetVersion(void)
+    DEKI_PLUGIN_API const char* DekiPluginGetVersion()
     {
 #ifdef DEKI_PACKAGE_VERSION
         return DEKI_PACKAGE_VERSION;
@@ -50,19 +50,19 @@ extern "C"
 #endif
     }
 
-    DEKI_PLUGIN_API int DekiPluginInit(void)
+    DEKI_PLUGIN_API int DekiPluginInit()
     {
         // The render pass registers itself from Mesh3DPass.cpp, so there is
         // nothing to start here.
         return 0;
     }
 
-    DEKI_PLUGIN_API void DekiPluginShutdown(void)
+    DEKI_PLUGIN_API void DekiPluginShutdown()
     {
         s_Deki3DRegistered = false;
     }
 
-    DEKI_PLUGIN_API int DekiPluginGetComponentCount(void)
+    DEKI_PLUGIN_API int DekiPluginGetComponentCount()
     {
         return ::Deki3DGetAutoComponentCount();
     }
@@ -72,7 +72,7 @@ extern "C"
         return ::Deki3DGetAutoComponentMeta(index);
     }
 
-    DEKI_PLUGIN_API void DekiPluginRegisterComponents(void)
+    DEKI_PLUGIN_API void DekiPluginRegisterComponents()
     {
         Deki3DEnsureRegistered();
     }
@@ -81,7 +81,7 @@ extern "C"
     // draws its component inspectors through reflection, and the Model
     // inspector draws through EditorUI and the editor's target cards.
 
-    DEKI_3D_API const char* Deki3DGetName(void)
+    DEKI_3D_API const char* Deki3DGetName()
     {
         return "3D";
     }
