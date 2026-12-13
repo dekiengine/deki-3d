@@ -48,7 +48,7 @@ window.addEventListener('load', function () {
 <body>
 <div class="deki-bar">
   <a class="deki-brand" href="https://dekiengine.com/ja/" aria-label="Deki">
-    <!-- The Deki icon and wordmark, as on the site (hugo-dekiengine/layouts/partials/deki-logo.html),
+    <!-- The Deki icon and wordmark, as on the site (deki-web/layouts/partials/deki-logo.html),
          from deki-brand's icon/deki-icon.svg and logo/deki-wordmark-on-dark.svg. It stays still:
          every link here loads a whole page. -->
     <svg class="deki-icon" aria-hidden="true" focusable="false" viewBox="6 4 94 94"><g><path d="M20 16 L44 34 L68 34 L92 16 L92 94 L20 94 Z M14 10 L38 28 L44 34 L20 16 Z M38 28 L62 28 L68 34 L44 34 Z M62 28 L86 10 L92 16 L68 34 Z M92 16 L92 94 L86 88 L86 10 Z M92 94 L20 94 L14 88 L86 88 Z M14 88 L14 10 L20 16 L20 94 Z" fill="#2B85C4" stroke="#2B85C4" stroke-width="6" stroke-linejoin="round"/><path d="M14 10 L38 28 H62 L86 10 V88 H14 Z" fill="#3BC3FF" stroke="#3BC3FF" stroke-width="6" stroke-linejoin="round"/><path d="M26 40 H74 Q78 40 78 44 V72 Q78 76 74 76 H26 Q22 76 22 72 V44 Q22 40 26 40 Z" fill="#0A0B0D"/><path d="M34 48 h8 v16 h-8 Z M58 48 h8 v16 h-8 Z" fill="#3BC3FF" fill-rule="evenodd"/></g></svg>
@@ -84,7 +84,7 @@ window.addEventListener('load', function () {
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">deki-3d<span id="projectnumber">&#160;0.50.1</span>
+   <div id="projectname">deki-3d<span id="projectnumber">&#160;0.60.0</span>
    </div>
    <div id="projectbrief">Deki パッケージリファレンス</div>
   </td>
@@ -142,7 +142,7 @@ document.addEventListener('DOMContentLoaded',() => { initNavTree('index.html',''
 <img src="deki-3d.png" alt=""/>
 </div>
     <p>レンダーパスとして動くソフトウェアラスタライズの 3D：メッシュ、透視投影カメラ、.obj と glTF のインポート。2D と 1 つのフレームバッファを共有します。</p>
-<p>リポジトリ: <a href="https://github.com/dekiengine/deki-3d">github.com/dekiengine/deki-3d</a> · 最新リリース: 0.50.0 · エンジン 0.50.0 以降が必要 · 依存: <a href="https://dekiengine.github.io/deki-rendering/ja/">deki-rendering</a></p>
+<p>リポジトリ: <a href="https://github.com/dekiengine/deki-3d">github.com/dekiengine/deki-3d</a> · 最新リリース: 0.60.0 · エンジン 0.50.0 以降が必要 · 依存: <a href="https://dekiengine.github.io/deki-rendering/ja/">deki-rendering</a></p>
 <p><span class="tt">DekiEditor --packages-add deki-3d &lt;project&gt;</span> か、パッケージマネージャーからインストールします。エンジン自身のコンポーネントと C++ API は <a href="https://dekiengine.github.io/docs/ja/">Deki のドキュメント</a>にあります。</p>
 <p>エディターでは <b>3D</b> と表示されます。</p>
 <h1 class="doxsection"><a class="anchor" id="components"></a>
@@ -216,13 +216,20 @@ MeshComponent</h2>
 <tr class="markdownTableRowOdd">
 <td class="markdownTableBodyNone"><span class="tt">shaderColor</span>  </td><td class="markdownTableBodyNone">Color  </td><td class="markdownTableBodyNone"><span class="tt">"#FFFFFFFF"</span>  </td><td class="markdownTableBodyNone"></td><td class="markdownTableBodyNone">シェーダーが uColor として読む色です。  </td></tr>
 </table>
-<p><span class="tt">sortingOrder</span>, <span class="tt">ignoreClip</span>, <span class="tt">pixelSnap</span>, <span class="tt">alphaMode</span> を <a href="https://dekiengine.github.io/docs/ja/engine-core.html#engine-renderercomponent">RendererComponent</a> から継承します。</p>
+<p><span class="tt">sortingOrder</span>, <span class="tt">ignoreClip</span>, <span class="tt">alphaMode</span> を <a href="https://dekiengine.github.io/docs/ja/engine-core.html#engine-renderercomponent">RendererComponent</a> から継承します。</p>
 <h1 class="doxsection"><a class="anchor" id="changelog"></a>
 変更履歴</h1>
 <p>変更履歴は英語です。</p>
 <h2 class="doxsection"><a class="anchor" id="autotoc_md0"></a>
-0.50.0</h2>
+0.60.0</h2>
 <h2 class="doxsection"><a class="anchor" id="autotoc_md1"></a>
+Changed</h2>
+<ul>
+<li>Code moved off C idioms, with no change in behaviour: <span class="tt">[[maybe_unused]]</span> in place of <span class="tt">(void)x</span>, <span class="tt">()</span> in place of <span class="tt">(void)</span> in parameter lists, <span class="tt">std::unique_ptr</span> in place of <span class="tt">delete</span> on each error path.</li>
+</ul>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md2"></a>
+0.50.0</h2>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md3"></a>
 Added</h2>
 <ul>
 <li><b>A second mesh laid over the first</b>: a <span class="tt">MeshSourceComponent</span> gives one with <span class="tt">ProvideLaidOver</span>, and any component beside a Mesh as a <span class="tt">MeshLaidOverComponent</span>. It is drawn after the batch's solid meshes and its ground, with the other meshes laid over what is behind them, in materials of its own that the Mesh's tint, shading and shader are not put on. For the feet of what stands in a ground, drawn again as the ground (deki-placement's Ground Blend). A GPU's to draw.</li>
@@ -272,7 +279,7 @@ Added</h2>
 <li><b>Compressed textures.</b> <span class="tt">Texture3D</span> can hold ETC2 (RGB8, and RGBA8 with EAC alpha) with its mipmaps. A GPU that reads ETC2 gets it as it is, one that cannot gets it unpacked when it is uploaded. A target with OpenGL gets its impostors compressed when it is built: a quarter the size.</li>
 <li><b>Materials laid over what is drawn.</b> <span class="tt">Material3D::opacity</span> below 1 lays a material over the frame, that much of it showing, on the GPU. An impostor's picture comes in this way.</li>
 </ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md2"></a>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md4"></a>
 Changed</h2>
 <ul>
 <li><span class="tt">minEngine</span> 0.50.0: uses what is new in engine 0.50.0, so an older editor keeps this package's previous version.</li>
@@ -290,7 +297,7 @@ Changed</h2>
 <li><b>Opaque meshes draw without the alpha test.</b> Every mesh program, the built-in one and each <span class="tt">.shader</span>'s, comes in two: <span class="tt">mesh</span> with no <span class="tt">discard</span>, for every material that does not alpha test, and <span class="tt">mesh-cutout</span> with it. A <span class="tt">discard</span> in a program, taken or not, kept a tiled GPU from skipping the pixels nearer meshes hide: on an Anbernic RG40XX H (Mali-G31) the Terrain package's ground went from 24 ms a frame to under 17. A <span class="tt">.shader</span> compiled before has only <span class="tt">mesh</span>, which alpha-tested materials go on drawing with.</li>
 <li><b>Less work a pixel.</b> The shading model works out a face's normal from the screen only for a flat mesh or one without normals, and an impostor's turned normal only on its card. On a small GPU that was a good part of every pixel.</li>
 </ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md3"></a>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md5"></a>
 Fixed</h2>
 <ul>
 <li><b>The sun's two shadow maps follow it in turns</b>: while it turns, each is drawn again one frame in four, never both in one frame, and keeps the sun where it was in between while it is within 3 degrees. Drawn again every frame, both cost more than a frame has with the day sped up: on the RG40XX H the walk camera's fast day went from 24 to 28.8 fps (30 with the sun still). At a day's real pace the sun turns a quarter of a degree in seconds, and nothing changes.</li>
@@ -301,32 +308,9 @@ Fixed</h2>
 <li>A material with a program of its own cast its shadow without that program's own values and variant: an impostor card read a grid of no pictures and cast nothing. It casts as it is drawn now.</li>
 <li>A Mesh casting from its still shape (<span class="tt">stillShadow</span>, a swaying Placement's) lost every material's shader in its shadow, a program of the shader's own too: an impostor card, every corner of which arrives at its tree's middle, cast nothing. Only the shader that moves it is left out now.</li>
 </ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md4"></a>
-0.40.0</h2>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md5"></a>
-Added</h2>
-<ul>
-<li><b>glTF models.</b> <span class="tt">.gltf</span> and <span class="tt">.glb</span> files compile like <span class="tt">.obj</span> files, with their node transforms, base colours and base colour textures. Animation and skinning are not imported yet.</li>
-</ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md6"></a>
-Changed</h2>
-<ul>
-<li><span class="tt">minEngine</span> 0.40.0: built against engine 0.40.0. A build of this package from before does not load and is rebuilt.</li>
-<li>A lit triangle wholly in front of the eye lights only its first corner, the one its light is taken from; all three were lit. Geometry of a scene of small lit cubes is about 9% cheaper on a desktop.</li>
-<li>A background fills 4-byte pixels a row at a time, as it did 2-byte ones: the fill of a 320x240 ARGB8888 frame went from 560 to 300 microseconds on a desktop.</li>
-<li>A tile with no triangle draws its background without resetting a depth buffer it never reads.</li>
-<li>The pixels are the same: <span class="tt">RasterCost</span> draws the scene in RGB565 and ARGB8888 and prints its times and a hash of the frame. </li>
-</ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md7"></a>
-Fixed</h2>
-<ul>
-<li>Texture coordinates far round a texture (32 turns of a 1024-texel texture, 2048 of a 16-texel one) overflowed the fixed point a span steps them in, and each processor drew its own smear. They are brought back by whole turns first; nearer coordinates draw exactly as before.</li>
-<li>The table of reciprocals a span reads is made before the fill threads start. It was made by the first thread to need it, which another could read half made.</li>
-<li><b>Vertex Lit</b> is described as what it does: a triangle is shaded by the scene's lights from the normals of its corners, where the tooltip and a comment said each vertex was shaded.</li>
-</ul>
 <p>それ以前のリリース: <a href="https://github.com/dekiengine/deki-3d/blob/master/CHANGELOG.md">CHANGELOG.md</a></p>
 <hr  />
-<p>パッケージのリフレクションデータから生成しています (エンジン 0.50.1)。プロパティ名はシーンファイルで使われるキーです。名前を変えても別名が残ります (<a href="https://github.com/dekiengine/deki-editor/blob/master/COMPATIBILITY.md">互換性</a>)。 </p>
+<p>パッケージのリフレクションデータから生成しています (エンジン 0.60.0)。プロパティ名はシーンファイルで使われるキーです。名前を変えても別名が残ります (<a href="https://github.com/dekiengine/deki-editor/blob/master/COMPATIBILITY.md">互換性</a>)。 </p>
 </div></div><!-- PageDoc -->
 <a href="doxygen_crawl.html"></a>
 </div><!-- contents -->
