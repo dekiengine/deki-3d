@@ -82,6 +82,12 @@ public:
     DEKI_EXPORT
     Mesh3DAntialiasing antialiasing = Mesh3DAntialiasing::Off;
 
+    DEKI_TOOLTIP("Software only: draw each pixel with several samples, which smooths the stairs along edges and the "
+                 "shimmer of small texels. The fill costs that many times over, so on a board it suits a picture that "
+                 "stands still: a game can turn it off while something moves.")
+    DEKI_EXPORT
+    Mesh3DAntialiasing softwareAntialiasing = Mesh3DAntialiasing::Off;
+
     DEKI_TOOLTIP("Software only: where the tile size comes from. Platform uses each platform's own (its "
                  "DEKI_3D_TILE_SIZE define, or 32): 32 on a microcontroller, whose depth buffer must fit its internal "
                  "RAM, 64 on a Miyoo Mini, 128 in the editor. Fixed uses Tile Size everywhere. The picture is the "

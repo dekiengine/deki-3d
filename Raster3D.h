@@ -342,10 +342,22 @@ private:
     /// are per thread, which makes concurrent calls safe.
     void FillTileRange(int start, int stride, int thread, RasterStats& stats);
     void FillTile(int tileX, int tileY, int thread, RasterStats& stats);
-    /// `depth` is the depth of pixel (tileOriginX, tileOriginY), rows
-    /// `depthStride` apart: the tile's scratch buffer, or the frame's.
-    void FillTriangleInTile(const RasterTri& tri, int minX, int minY, int maxX, int maxY, uint16_t* depth,
-                            int depthStride, int tileOriginX, int tileOriginY, RasterStats& stats);
+    /// Where a tile's pixels go: the frame itself, or a tile of colour that
+    /// is averaged into it (RasterConfig::softwareSamples). `colour` is the
+    /// pixel (tileOriginX, tileOriginY), rows `colourStride` bytes apart;
+    /// `depth` its depth, rows `depthStride` apart: the tile's scratch
+    /// buffer, or the frame's.
+    struct TileTarget
+    {
+        uint8_t* colour;
+        ptrdiff_t colourStride;
+        uint16_t* depth;
+        int depthStride;
+        int originX, originY;
+    };
+    /// `shiftX` and `shiftY`: how far a sample's picture is moved, in pixels.
+    void FillTriangleInTile(const RasterTri& tri, int maxX, int maxY, const TileTarget& target, float shiftX,
+                            float shiftY, RasterStats& stats);
     /// Fills every tile from the triangles binned so far.
     void FillAll();
     /// Fills the batch so far and empties it, keeping the frame's depth: false
@@ -357,7 +369,11 @@ private:
     // SetBackground's pixel, until the fill that writes it.
     bool m_HasBackground = false;
     uint8_t m_Background[4] = {};
-    void FillBackground(int originX, int originY, int maxX, int maxY);
+    void FillBackground(const TileTarget& target, int maxX, int maxY);
+    /// Samples a pixel in this fill (RasterConfig::softwareSamples).
+    int SamplesNow() const;
+    /// The samples' tiles averaged into the frame.
+    void Resolve(const std::vector<uint8_t>& samples, int count, int originX, int originY, int maxX, int maxY);
     int32_t m_Width = 0;
     int32_t m_Height = 0;
     Deki::ColorFormat m_Format = Deki::ColorFormat::RGB565;
@@ -389,6 +405,8 @@ private:
     // One scratch depth buffer per fill thread, reused for every tile that
     // thread takes: 2 KB at a 32-pixel tile, against 150 KB for full screen.
     std::vector<std::vector<uint16_t>> m_TileDepth;
+    // Each thread's tiles of colour, one a sample, one after the other.
+    std::vector<std::vector<uint8_t>> m_TileColour;
 
     RasterStats m_Stats;
 

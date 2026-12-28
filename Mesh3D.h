@@ -143,13 +143,17 @@ inline int TexelBytes(TexelFormat format)
     return 2;
 }
 
-/// A texture the rasterizer can sample: 8-bit indices into an RGB565
-/// palette, or texels of `format`. Dimensions are powers of two so the sampler
-/// masks instead of dividing.
+/// A texture the rasterizer can sample: 8-bit indices into a palette, RGB565
+/// or 24-bit, or texels of `format`. Dimensions are powers of two so the
+/// sampler masks instead of dividing.
 struct Texture3D
 {
     const uint8_t* pixels = nullptr;
     const uint16_t* palette = nullptr;  // non-null => `pixels` are indices
+    // A palette of 24-bit colours, 0x00BBGGRR, in place of `palette`: a byte a
+    // texel with the colours of three, for a 24-bit screen, and a texture that
+    // darkens or glows by changing 256 numbers. The software rasteriser only.
+    const uint32_t* palette888 = nullptr;
     TexelFormat format = TexelFormat::RGB565;
     uint16_t width = 0;
     uint16_t height = 0;

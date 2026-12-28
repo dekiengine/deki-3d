@@ -1,8 +1,9 @@
-// Tests that the span loop of a 32-bit framebuffer (ARGB8888) draws exactly
-// what the generic loop draws, for every texture kind, shading, cutout and
-// depth setting. The generic loop works out a pixel's 8-bit channels the
-// same whatever it writes them into, so an RGB888 framebuffer, which keeps
-// it, is the reference: each ARGB8888 pixel must be its RGB888 twin, opaque.
+// Tests that the span loops of a 32-bit framebuffer (ARGB8888) and of a
+// 24-bit one (RGB888) draw exactly what the generic loop draws, for every
+// texture kind, shading, cutout and depth setting. The generic loop works out
+// a pixel's 8-bit channels the same whatever it writes them into, so an
+// RGB565A8 framebuffer, which keeps it, is the reference for the top bits of
+// both; and each ARGB8888 pixel must be its RGB888 twin, opaque.
 
 #include <gtest/gtest.h>
 
@@ -34,6 +35,7 @@ struct Texture
 {
     std::vector<uint8_t> texels;
     std::vector<uint16_t> palette;
+    std::vector<uint32_t> palette888;
     Texture3D view;
 };
 
@@ -41,15 +43,17 @@ enum class Kind
 {
     Flat,
     Palette,
+    Palette888,
     RGB565,
     RGB565A8,
     RGB888,
     RGBA8888,
     ALPHA8
 };
-const Kind kKinds[] = { Kind::Flat,   Kind::Palette,  Kind::RGB565, Kind::RGB565A8,
-                        Kind::RGB888, Kind::RGBA8888, Kind::ALPHA8 };
-const char* const kKindNames[] = { "flat", "palette", "RGB565", "RGB565A8", "RGB888", "RGBA8888", "ALPHA8" };
+const Kind kKinds[] = { Kind::Flat,     Kind::Palette, Kind::Palette888, Kind::RGB565,
+                        Kind::RGB565A8, Kind::RGB888,  Kind::RGBA8888,   Kind::ALPHA8 };
+const char* const kKindNames[] = { "flat",     "palette", "palette888", "RGB565",
+                                   "RGB565A8", "RGB888",  "RGBA8888",   "ALPHA8" };
 
 Texture MakeTexture(Kind kind)
 {
@@ -61,13 +65,14 @@ Texture MakeTexture(Kind kind)
     for (int i = 0; i < 16; ++i)
     {
         t.palette.push_back(static_cast<uint16_t>((i * 4099u + 0x1234u) & 0xFFFFu));
+        t.palette888.push_back((i * 1052689u + 0x123456u) & 0xFFFFFFu);
     }
     const TexelFormat format = kind == Kind::RGB565A8   ? TexelFormat::RGB565A8
                                : kind == Kind::RGB888   ? TexelFormat::RGB888
                                : kind == Kind::RGBA8888 ? TexelFormat::RGBA8888
                                : kind == Kind::ALPHA8   ? TexelFormat::ALPHA8
                                                         : TexelFormat::RGB565;
-    const size_t bytes = kind == Kind::Palette ? 1 : TexelBytes(format);
+    const size_t bytes = kind == Kind::Palette || kind == Kind::Palette888 ? 1 : TexelBytes(format);
     t.texels.resize(static_cast<size_t>(kTex) * kTex * bytes);
     for (int i = 0; i < kTex * kTex; ++i)
     {
@@ -90,7 +95,8 @@ Texture MakeTexture(Kind kind)
         uint8_t* d = &t.texels[static_cast<size_t>(i) * bytes];
         switch (kind)
         {
-            case Kind::Palette: d[0] = hole ? 0 : static_cast<uint8_t>(1 + (x + y * 3) % 15); break;
+            case Kind::Palette:
+            case Kind::Palette888: d[0] = hole ? 0 : static_cast<uint8_t>(1 + (x + y * 3) % 15); break;
             case Kind::RGB565: DekiPixel::Store565(d, v565); break;
             case Kind::RGB565A8:
                 DekiPixel::Store565(d, DekiPixel::PackRGB565(r, g, b));
@@ -113,6 +119,7 @@ Texture MakeTexture(Kind kind)
     }
     t.view.pixels = t.texels.data();
     t.view.palette = kind == Kind::Palette ? t.palette.data() : nullptr;
+    t.view.palette888 = kind == Kind::Palette888 ? t.palette888.data() : nullptr;
     t.view.format = format;
     t.view.width = t.view.height = kTex;
     t.view.widthShift = t.view.heightShift = kTexShift;
@@ -202,6 +209,16 @@ Drawn Draw(const Cubes& cubes, const Material3D& material, const RasterConfig& c
             DekiPixel::WriteDstPixel<Deki::ColorFormat::RGB888>(drawn.pixels.data(), i, kBackground[0], kBackground[1],
                                                                 kBackground[2], 255);
         }
+        else if (format == Deki::ColorFormat::RGB565)
+        {
+            DekiPixel::WriteDstPixel<Deki::ColorFormat::RGB565>(drawn.pixels.data(), i, kBackground[0], kBackground[1],
+                                                                kBackground[2], 255);
+        }
+        else if (format == Deki::ColorFormat::RGB565A8)
+        {
+            DekiPixel::WriteDstPixel<Deki::ColorFormat::RGB565A8>(drawn.pixels.data(), i, kBackground[0],
+                                                                  kBackground[1], kBackground[2], 255);
+        }
         else
         {
             DekiPixel::WriteDstPixel<Deki::ColorFormat::ARGB8888>(drawn.pixels.data(), i, kBackground[0],
@@ -250,11 +267,11 @@ void Light(Lighting lighting, Material3D& material, RasterConfig& config)
 
 }  // namespace
 
-TEST(RasterSpans, Argb8888DrawsWhatTheGenericLoopDraws)
+TEST(RasterSpans, TunedLoopsDrawWhatTheGenericLoopDraws)
 {
     constexpr int kWidth = 96, kHeight = 72;
     const Cubes cubes = MakeCubes();
-    for (int k = 0; k < 7; ++k)
+    for (int k = 0; k < 8; ++k)
     {
         const Kind kind = kKinds[k];
         const Texture texture = MakeTexture(kind);
@@ -278,12 +295,23 @@ TEST(RasterSpans, Argb8888DrawsWhatTheGenericLoopDraws)
                     config.depthWrite = (depth & 2) != 0;
                     Light(static_cast<Lighting>(l), material, config);
 
-                    const Drawn generic = Draw(cubes, material, config, Deki::ColorFormat::RGB888, kWidth, kHeight);
+                    const Drawn generic = Draw(cubes, material, config, Deki::ColorFormat::RGB565A8, kWidth, kHeight);
+                    const Drawn rgb888 = Draw(cubes, material, config, Deki::ColorFormat::RGB888, kWidth, kHeight);
                     const Drawn tuned = Draw(cubes, material, config, Deki::ColorFormat::ARGB8888, kWidth, kHeight);
                     int mismatches = 0;
                     for (int i = 0; i < kWidth * kHeight; ++i)
                     {
-                        const uint8_t* rgb = &generic.pixels[static_cast<size_t>(i) * 3];
+                        const uint8_t* rgb = &rgb888.pixels[static_cast<size_t>(i) * 3];
+                        const uint8_t* top = &generic.pixels[static_cast<size_t>(i) * 3];
+                        const int want565 = top[0] | (top[1] << 8);
+                        uint8_t packed[2];
+                        DekiPixel::Store565(packed, DekiPixel::PackRGB565(rgb[0], rgb[1], rgb[2]));
+                        const int got565 = packed[0] | (packed[1] << 8);
+                        if (got565 != want565 && ++mismatches <= 3)
+                        {
+                            ADD_FAILURE() << "RGB888 pixel " << i % kWidth << "," << i / kWidth << ": " << std::hex
+                                          << got565 << ", the generic loop " << want565;
+                        }
                         const uint32_t want = 0xFF000000u | (static_cast<uint32_t>(rgb[0]) << 16) |
                                               (static_cast<uint32_t>(rgb[1]) << 8) | rgb[2];
                         uint32_t got;
@@ -291,11 +319,12 @@ TEST(RasterSpans, Argb8888DrawsWhatTheGenericLoopDraws)
                         if (got != want && ++mismatches <= 3)
                         {
                             ADD_FAILURE() << "pixel " << i % kWidth << "," << i / kWidth << ": " << std::hex << got
-                                          << ", the generic loop " << want;
+                                          << ", its RGB888 twin " << want;
                         }
                     }
                     EXPECT_EQ(mismatches, 0);
                     EXPECT_EQ(tuned.stats.pixelsWritten, generic.stats.pixelsWritten);
+                    EXPECT_EQ(rgb888.stats.pixelsWritten, generic.stats.pixelsWritten);
                     EXPECT_GT(tuned.stats.pixelsWritten, 1000u) << "the cubes cover the frame";
                     if (!cutout)
                     {
@@ -309,6 +338,75 @@ TEST(RasterSpans, Argb8888DrawsWhatTheGenericLoopDraws)
             }
         }
     }
+}
+
+// Several samples a pixel (RasterConfig::softwareSamples): the average of the
+// picture moved by parts of a pixel, so an edge gets colours between its two
+// sides, and what is one colour stays that colour.
+TEST(RasterSamples, EdgesAreAveragedAndTheRestIsKept)
+{
+    constexpr int kWidth = 96, kHeight = 72;
+    const Cubes cubes = MakeCubes();
+    Material3D material;
+    material.tint = 0xFFFFFFFFu;
+    for (const Deki::ColorFormat format :
+         { Deki::ColorFormat::RGB565, Deki::ColorFormat::RGB888, Deki::ColorFormat::ARGB8888 })
+    {
+        for (const int samples : { 2, 4 })
+        {
+            SCOPED_TRACE(::testing::Message() << "format " << static_cast<int>(format) << ", samples " << samples);
+            RasterConfig config;
+            config.tileSize = 16;
+            const size_t bytes = Deki::FrameBufferBytes(format, 1, 1);
+            const Drawn one = Draw(cubes, material, config, format, kWidth, kHeight);
+            config.softwareSamples = samples;
+            const Drawn some = Draw(cubes, material, config, format, kWidth, kHeight);
+            // The tiles' size changes nothing: no triangle is lost at their
+            // edges for having moved.
+            config.tileSize = 64;
+            EXPECT_EQ(Draw(cubes, material, config, format, kWidth, kHeight).pixels, some.pixels);
+            auto same = [&](const Drawn& d, int a, int b)
+            { return std::memcmp(&d.pixels[a * bytes], &d.pixels[b * bytes], bytes) == 0; };
+            int kept = 0, averaged = 0;
+            for (int y = 1; y < kHeight - 1; ++y)
+            {
+                for (int x = 1; x < kWidth - 1; ++x)
+                {
+                    const int at = y * kWidth + x;
+                    bool inside = true;
+                    for (int dy = -1; dy <= 1; ++dy)
+                    {
+                        for (int dx = -1; dx <= 1; ++dx)
+                        {
+                            inside = inside && same(one, at, at + dy * kWidth + dx);
+                        }
+                    }
+                    const bool changed = std::memcmp(&one.pixels[at * bytes], &some.pixels[at * bytes], bytes) != 0;
+                    if (inside)
+                    {
+                        EXPECT_FALSE(changed) << "a pixel far from any edge, " << x << "," << y;
+                        ++kept;
+                    }
+                    averaged += changed ? 1 : 0;
+                }
+            }
+            EXPECT_GT(kept, 1000);
+            EXPECT_GT(averaged, 200);
+        }
+    }
+}
+
+// A batched frame has one depth a pixel, so it draws one sample.
+TEST(RasterSamples, AFrameInBatchesDrawsOne)
+{
+    const Cubes cubes = MakeCubes();
+    Material3D material;
+    RasterConfig config;
+    config.batchTriangles = 20;
+    const Drawn one = Draw(cubes, material, config, Deki::ColorFormat::RGB888, 96, 72);
+    ASSERT_GT(one.stats.batches, 1u);
+    config.softwareSamples = 4;
+    EXPECT_EQ(Draw(cubes, material, config, Deki::ColorFormat::RGB888, 96, 72).pixels, one.pixels);
 }
 
 // By hand: how long a frame of textured, lit cubes takes to fill into an

@@ -126,6 +126,13 @@ struct RasterConfig
     /// Anti-aliasing): 1 for none.
     int samples = 1;
 
+    /// Samples a pixel in software, 1, 2 or 4, to smooth the stairs along
+    /// edges and the shimmer of small texels: each tile is drawn that many
+    /// times, a part of a pixel aside each time, and averaged, so the fill
+    /// costs that many times over. A frame of more than one batch, and a
+    /// framebuffer of RGB565 with alpha, take one.
+    int softwareSamples = 1;
+
     /// The light of the lit shading models: the ambient, and up to kMaxLights
     /// lights. The default is a grey ambient and a sun from above, in front,
     /// to the left; Mesh3DPass sets the scene's. The ambient is `ambient` on

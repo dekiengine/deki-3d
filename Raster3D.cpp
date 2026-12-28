@@ -233,12 +233,13 @@ struct SpanArgs
     bool depthTest, depthWrite;
 };
 
-/// The texture side of a span: none (the flat colour), an RGB565 palette, or
-/// texels of one TexelFormat.
+/// The texture side of a span: none (the flat colour), a palette of RGB565 or
+/// of 24-bit colours, or texels of one TexelFormat.
 enum class TexKind
 {
     Flat,
     Palette,
+    Palette888,
     RGB565,
     RGB565A8,
     RGB888,
@@ -278,8 +279,9 @@ inline void Shade8888RGB(uint32_t& rb, uint32_t& g, uint32_t sr, uint32_t sg, ui
 /// Fills one span and returns how many pixels it wrote: any framebuffer
 /// format and texture, through 8-bit channels and the 2D blitter's pixel
 /// helpers. An RGB565 framebuffer with a flat, palette or RGB565 texture
-/// takes FillSpan565 instead, and an ARGB8888 one with a flat, RGB565,
-/// RGB888 or RGBA8888 texture FillSpan8888. With alphaTest, a texel whose
+/// takes FillSpan565 instead, an ARGB8888 one with a flat, RGB565, RGB888 or
+/// RGBA8888 texture FillSpan8888, and an RGB888 one with a flat, palette,
+/// RGB565 or RGB888 texture FillSpan888. With alphaTest, a texel whose
 /// alpha is below half is a hole.
 template <TexKind K, Deki::ColorFormat F>
 uint32_t FillSpan(const SpanArgs& a)
@@ -311,6 +313,21 @@ uint32_t FillSpan(const SpanArgs& a)
                 else
                 {
                     DekiPixel::UnpackRGB565(a.tex->palette[idx], r, g, b);
+                }
+            }
+            else if constexpr (K == TexKind::Palette888)
+            {
+                const uint8_t idx = a.tex->pixels[texel];
+                if (a.alphaTest && idx == 0)
+                {
+                    write = false;
+                }
+                else
+                {
+                    const uint32_t c = a.tex->palette888[idx];
+                    r = static_cast<uint8_t>(c);
+                    g = static_cast<uint8_t>(c >> 8);
+                    b = static_cast<uint8_t>(c >> 16);
                 }
             }
             else if constexpr (K == TexKind::RGB565)
@@ -585,9 +602,130 @@ uint32_t FillSpan8888(const SpanArgs& a)
     return a.x1 >= a.x0 ? static_cast<uint32_t>(a.x1 - a.x0 + 1) - skipped : 0;
 }
 
+/// An RGB888 framebuffer (an HDMI screen's) with a flat, palette, RGB565 or
+/// RGB888 texture: FillSpan8888's loop for three bytes a pixel, and
+/// pixel-identical to the generic one. A pixel is kept as its red and blue
+/// (0x00BB00RR) and its green (0x0000GG00), red in the low byte, as they are
+/// in memory.
+template <TexKind K, int Shade, bool Cutout, bool Depth>
+uint32_t FillSpan888(const SpanArgs& a)
+{
+    uint16_t* const depthRow = a.depthRow;
+    const bool depthTest = Depth || a.depthTest;
+    const bool depthWrite = Depth || a.depthWrite;
+    const uint8_t* const pixels = K != TexKind::Flat ? a.tex->pixels : nullptr;
+    const uint16_t* const palette = K == TexKind::Palette ? a.tex->palette : nullptr;
+    const uint32_t* const palette888 = K == TexKind::Palette888 ? a.tex->palette888 : nullptr;
+    const int uMask = a.uMask, vMask = a.vMask, wShift = a.wShift;
+    const int32_t du = a.du, dv = a.dv, dz = a.dz;
+    const uint32_t shadeR = a.shadeR, shadeG = a.shadeG, shadeB = a.shadeB;
+    // Shade8888 keeps each channel in its place, so the halves may hold blue
+    // above red as well; the shade a channel takes changes places with it.
+    auto shaded = [shadeR, shadeG, shadeB](uint32_t rb, uint32_t g)
+    {
+        if constexpr (Shade == 1)
+        {
+            Shade8888(rb, g, shadeR);
+        }
+        else if constexpr (Shade == 2)
+        {
+            Shade8888RGB(rb, g, shadeB, shadeG, shadeR);
+        }
+        return rb | g;
+    };
+    uint32_t flat = 0;
+    if constexpr (K == TexKind::Flat)
+    {
+        flat = shaded((static_cast<uint32_t>(a.flatB) << 16) | a.flatR, static_cast<uint32_t>(a.flatG) << 8);
+    }
+    const int x1 = a.x1;
+    uint8_t* out = a.fbRow + static_cast<size_t>(a.x0) * 3;
+    int32_t u = a.u, v = a.v, z = a.z;
+    uint32_t skipped = 0;
+    for (int x = a.x0; x <= x1; ++x, out += 3)
+    {
+        const int32_t depth = z >> kDepthFrac;
+        if (depthTest && depth >= static_cast<int32_t>(depthRow[x]))
+        {
+            ++skipped;
+        }
+        else
+        {
+            uint32_t color = flat;
+            bool write = true;
+            if constexpr (K != TexKind::Flat)
+            {
+                const int texel = (((v >> kUvFrac) & vMask) << wShift) + ((u >> kUvFrac) & uMask);
+                if constexpr (K == TexKind::Palette888)
+                {
+                    const uint8_t idx = pixels[texel];
+                    if (Cutout && idx == 0)
+                    {
+                        write = false;
+                    }
+                    color = palette888[idx];
+                    if constexpr (Shade != 0)
+                    {
+                        color = shaded(color & 0x00FF00FFu, color & 0x0000FF00u);
+                    }
+                }
+                else if constexpr (K == TexKind::RGB888)
+                {
+                    const uint8_t* const p = pixels + texel * 3;
+                    color = shaded((static_cast<uint32_t>(p[2]) << 16) | p[0], static_cast<uint32_t>(p[1]) << 8);
+                }
+                else
+                {
+                    uint32_t c = 0;
+                    if constexpr (K == TexKind::Palette)
+                    {
+                        const uint8_t idx = pixels[texel];
+                        if (Cutout && idx == 0)
+                        {
+                            write = false;
+                        }
+                        c = palette[idx];
+                    }
+                    else
+                    {
+                        c = DekiPixel::FromMemory565(reinterpret_cast<const uint16_t*>(pixels)[texel]);
+                        if (Cutout && c == 0xF81Fu)  // magenta is the hole
+                        {
+                            write = false;
+                        }
+                    }
+                    // Each channel shifted up to its top bits, as UnpackRGB565.
+                    color = shaded(((c & 0x001Fu) << 19) | ((c & 0xF800u) >> 8), (c & 0x07E0u) << 5);
+                }
+            }
+            if (write)
+            {
+                out[0] = static_cast<uint8_t>(color);
+                out[1] = static_cast<uint8_t>(color >> 8);
+                out[2] = static_cast<uint8_t>(color >> 16);
+                if (depthWrite)
+                {
+                    depthRow[x] = static_cast<uint16_t>(depth);
+                }
+            }
+            else
+            {
+                ++skipped;
+            }
+        }
+        if constexpr (K != TexKind::Flat)
+        {
+            u += du;
+            v += dv;
+        }
+        z += dz;
+    }
+    return a.x1 >= a.x0 ? static_cast<uint32_t>(a.x1 - a.x0 + 1) - skipped : 0;
+}
+
 /// The loop that fills a span, chosen once per triangle: its texture kind,
-/// the framebuffer's format, and for an RGB565 or ARGB8888 framebuffer its
-/// shading and cutout, which `a` already holds.
+/// the framebuffer's format, and for an RGB565, RGB888 or ARGB8888
+/// framebuffer its shading and cutout, which `a` already holds.
 using SpanFn = uint32_t (*)(const SpanArgs&);
 
 template <TexKind K, bool Cutout>
@@ -620,6 +758,21 @@ SpanFn Span8888For(const SpanArgs& a)
     return depth ? &FillSpan8888<K, 2, Cutout, true> : &FillSpan8888<K, 2, Cutout, false>;
 }
 
+template <TexKind K, bool Cutout>
+SpanFn Span888For(const SpanArgs& a)
+{
+    const bool depth = a.depthTest && a.depthWrite;
+    if (!a.lit)
+    {
+        return depth ? &FillSpan888<K, 0, Cutout, true> : &FillSpan888<K, 0, Cutout, false>;
+    }
+    if (a.grey)
+    {
+        return depth ? &FillSpan888<K, 1, Cutout, true> : &FillSpan888<K, 1, Cutout, false>;
+    }
+    return depth ? &FillSpan888<K, 2, Cutout, true> : &FillSpan888<K, 2, Cutout, false>;
+}
+
 template <TexKind K>
 SpanFn SpanFor(Deki::ColorFormat format, const SpanArgs& a)
 {
@@ -635,6 +788,17 @@ SpanFn SpanFor(Deki::ColorFormat format, const SpanArgs& a)
         if (format == Deki::ColorFormat::ARGB8888)
         {
             return Span8888For<K, false>(a);  // nothing to cut out
+        }
+        if (format == Deki::ColorFormat::RGB888)
+        {
+            return Span888For<K, false>(a);
+        }
+    }
+    if constexpr (K == TexKind::Palette || K == TexKind::Palette888 || K == TexKind::RGB565)
+    {
+        if (format == Deki::ColorFormat::RGB888)
+        {
+            return a.alphaTest ? Span888For<K, true>(a) : Span888For<K, false>(a);
         }
     }
     if constexpr (K == TexKind::RGB565 || K == TexKind::RGBA8888)
@@ -660,6 +824,7 @@ SpanFn ChooseSpan(TexKind kind, Deki::ColorFormat format, const SpanArgs& a)
     {
         case TexKind::Flat: return SpanFor<TexKind::Flat>(format, a);
         case TexKind::Palette: return SpanFor<TexKind::Palette>(format, a);
+        case TexKind::Palette888: return SpanFor<TexKind::Palette888>(format, a);
         case TexKind::RGB565: return SpanFor<TexKind::RGB565>(format, a);
         case TexKind::RGB565A8: return SpanFor<TexKind::RGB565A8>(format, a);
         case TexKind::RGB888: return SpanFor<TexKind::RGB888>(format, a);
@@ -750,6 +915,10 @@ TexKind KindOfTexture(const Texture3D* tex)
     if (!tex || !tex->Valid())
     {
         return TexKind::Flat;
+    }
+    if (tex->palette888)
+    {
+        return TexKind::Palette888;
     }
     if (tex->palette)
     {
@@ -870,6 +1039,17 @@ void Raster3D::BeginFrame(uint8_t* buffer, int32_t width, int32_t height, Deki::
         if (buffer.size() != depthCells)
         {
             buffer.resize(depthCells);
+        }
+    }
+    // Its tiles of colour, where a pixel takes several samples.
+    const int samples = SamplesNow();
+    const size_t colourBytes = samples > 1 ? depthCells * m_BytesPerPixel * static_cast<size_t>(samples) : 0;
+    m_TileColour.resize(static_cast<size_t>(threads));
+    for (std::vector<uint8_t>& colour : m_TileColour)
+    {
+        if (colour.size() < colourBytes)
+        {
+            colour.resize(colourBytes);
         }
     }
     // And one geometry lane per thread, each with its own vertex cache.
@@ -1378,10 +1558,12 @@ bool Raster3D::TilesOf(const RasterTri& tri, TileRect& rect) const
         maxYf = std::max(maxYf, tri.v[i].y);
     }
 
-    const int minX = std::max(0, FloorToInt(minXf));
-    const int minY = std::max(0, FloorToInt(minYf));
-    const int maxX = std::min(static_cast<int>(m_Width) - 1, CeilToInt(maxXf));
-    const int maxY = std::min(static_cast<int>(m_Height) - 1, CeilToInt(maxYf));
+    // A sample moves the triangle by less than half a pixel.
+    const float around = m_Config.softwareSamples > 1 ? 0.5f : 0.0f;
+    const int minX = std::max(0, FloorToInt(minXf - around));
+    const int minY = std::max(0, FloorToInt(minYf - around));
+    const int maxX = std::min(static_cast<int>(m_Width) - 1, CeilToInt(maxXf + around));
+    const int maxY = std::min(static_cast<int>(m_Height) - 1, CeilToInt(maxYf + around));
     if (minX > maxX || minY > maxY)
     {
         return false;
@@ -1701,14 +1883,14 @@ void Raster3D::SetBackground(const uint8_t* pixel)
     m_HasBackground = true;
 }
 
-void Raster3D::FillBackground(int originX, int originY, int maxX, int maxY)
+void Raster3D::FillBackground(const TileTarget& target, int maxX, int maxY)
 {
     // Before the tile's triangles: its lines of the frame come into the cache
     // once, here, and the triangles write into them there.
-    const int count = maxX - originX + 1;
-    for (int y = originY; y <= maxY; ++y)
+    const int count = maxX - target.originX + 1;
+    for (int y = target.originY; y <= maxY; ++y)
     {
-        uint8_t* row = m_Buffer + (static_cast<size_t>(y) * m_Width + originX) * m_BytesPerPixel;
+        uint8_t* row = target.colour + (y - target.originY) * target.colourStride;
         if (m_BytesPerPixel == 2)
         {
             uint16_t pixel;
@@ -1726,6 +1908,77 @@ void Raster3D::FillBackground(int originX, int originY, int maxX, int maxY)
         for (int x = 0; x < count; ++x)
         {
             std::memcpy(row + static_cast<size_t>(x) * m_BytesPerPixel, m_Background, m_BytesPerPixel);
+        }
+    }
+}
+
+int Raster3D::SamplesNow() const
+{
+    // In batches the depth is the frame's, one a pixel. RGB565 with alpha
+    // has its halves across bytes no average keeps.
+    if (m_FrameDepthActive || m_Format == Deki::ColorFormat::RGB565A8)
+    {
+        return 1;
+    }
+    return m_Config.softwareSamples >= 4 ? 4 : m_Config.softwareSamples >= 2 ? 2 : 1;
+}
+
+void Raster3D::Resolve(const std::vector<uint8_t>& samples, int count, int originX, int originY, int maxX, int maxY)
+{
+    const size_t tileRow = static_cast<size_t>(m_Config.tileSize) * m_BytesPerPixel;
+    const size_t tileBytes = tileRow * static_cast<size_t>(m_Config.tileSize);
+    const size_t pixels = static_cast<size_t>(maxX - originX + 1);
+    const int shift = count == 4 ? 2 : 1;
+    for (int y = originY; y <= maxY; ++y)
+    {
+        const uint8_t* const from = samples.data() + static_cast<size_t>(y - originY) * tileRow;
+        uint8_t* const to = m_Buffer + (static_cast<size_t>(y) * m_Width + originX) * m_BytesPerPixel;
+        if (m_BytesPerPixel == 2)
+        {
+            // Red and blue apart from green, so each has room to add up in.
+            for (size_t x = 0; x < pixels; ++x)
+            {
+                uint32_t sum = 0x00200801u << (shift - 1);
+                for (int i = 0; i < count; ++i)
+                {
+                    uint16_t c;
+                    std::memcpy(&c, from + static_cast<size_t>(i) * tileBytes + x * 2, 2);
+                    const uint32_t v = DekiPixel::FromMemory565(c);
+                    sum += (v & 0xF81Fu) | ((v & 0x07E0u) << 16);
+                }
+                sum >>= shift;
+                const uint16_t c =
+                    DekiPixel::ToMemory565(static_cast<uint16_t>((sum & 0xF81Fu) | ((sum >> 16) & 0x07E0u)));
+                std::memcpy(to + x * 2, &c, 2);
+            }
+            continue;
+        }
+        // Four bytes at a time, every other one on its own, whatever channel
+        // each is.
+        const size_t bytes = pixels * m_BytesPerPixel;
+        const uint32_t half = 0x00010001u << (shift - 1);
+        size_t at = 0;
+        for (; at + 4 <= bytes; at += 4)
+        {
+            uint32_t even = half, odd = half;
+            for (int i = 0; i < count; ++i)
+            {
+                uint32_t v;
+                std::memcpy(&v, from + static_cast<size_t>(i) * tileBytes + at, 4);
+                even += v & 0x00FF00FFu;
+                odd += (v >> 8) & 0x00FF00FFu;
+            }
+            const uint32_t v = ((even >> shift) & 0x00FF00FFu) | (((odd >> shift) & 0x00FF00FFu) << 8);
+            std::memcpy(to + at, &v, 4);
+        }
+        for (; at < bytes; ++at)
+        {
+            uint32_t sum = 1u << (shift - 1);
+            for (int i = 0; i < count; ++i)
+            {
+                sum += from[static_cast<size_t>(i) * tileBytes + at];
+            }
+            to[at] = static_cast<uint8_t>(sum >> shift);
         }
     }
 }
@@ -1850,36 +2103,92 @@ void Raster3D::FillTile(int tileX, int tileY, int thread, RasterStats& stats)
 
     // In batches, the frame's depth, which earlier batches wrote. Otherwise
     // this thread's scratch buffer, reset and reused for every tile it takes.
-    uint16_t* depth = m_TileDepth[static_cast<size_t>(thread)].data();
-    int depthStride = tile;
+    TileTarget target;
+    target.colourStride = static_cast<ptrdiff_t>(m_Width) * static_cast<ptrdiff_t>(m_BytesPerPixel);
+    target.colour = m_Buffer + static_cast<ptrdiff_t>(originY) * target.colourStride +
+                    static_cast<ptrdiff_t>(originX) * static_cast<ptrdiff_t>(m_BytesPerPixel);
+    target.depth = m_TileDepth[static_cast<size_t>(thread)].data();
+    target.depthStride = tile;
+    target.originX = originX;
+    target.originY = originY;
     if (m_FrameDepthActive)
     {
-        depth = m_FrameDepth + static_cast<size_t>(originY) * m_Width + originX;
-        depthStride = m_Width;
+        target.depth = m_FrameDepth + static_cast<size_t>(originY) * m_Width + originX;
+        target.depthStride = m_Width;
     }
-    else if (!bin.Empty())
+    auto clearDepth = [&target, tile]()
+    { std::fill_n(target.depth, static_cast<size_t>(tile) * tile, static_cast<uint16_t>(kDepthMax)); };
+
+    // Several samples: the tile that many times over in colour of its own,
+    // each a part of a pixel aside, and their average. Only where the frame
+    // is cleared to a colour known here; over a picture drawn before, each
+    // sample starts from what is there.
+    const int samples = bin.Empty() ? 1 : SamplesNow();
+    if (samples > 1)
+    {
+        static constexpr float kShift2[2][2] = { { -0.25f, -0.25f }, { 0.25f, 0.25f } };
+        static constexpr float kShift4[4][2] = {
+            { -0.125f, -0.375f }, { 0.375f, -0.125f }, { 0.125f, 0.375f }, { -0.375f, 0.125f }
+        };
+        std::vector<uint8_t>& colour = m_TileColour[static_cast<size_t>(thread)];
+        const uint8_t* const frame = target.colour;
+        const ptrdiff_t frameStride = target.colourStride;
+        const size_t rowBytes = static_cast<size_t>(maxX - originX + 1) * m_BytesPerPixel;
+        target.colourStride = static_cast<ptrdiff_t>(tile) * static_cast<ptrdiff_t>(m_BytesPerPixel);
+        for (int i = 0; i < samples; ++i)
+        {
+            target.colour = colour.data() + static_cast<ptrdiff_t>(i) * target.colourStride * tile;
+            if (m_HasBackground)
+            {
+                FillBackground(target, maxX, maxY);
+            }
+            else
+            {
+                for (int y = 0; y <= maxY - originY; ++y)
+                {
+                    std::memcpy(target.colour + y * target.colourStride, frame + y * frameStride, rowBytes);
+                }
+            }
+            clearDepth();
+            const float* const shift = samples == 4 ? kShift4[i] : kShift2[i];
+            for (uint32_t entry : bin)
+            {
+                FillTriangleInTile(TriAt(entry), maxX, maxY, target, shift[0], shift[1], stats);
+            }
+        }
+        Resolve(colour, samples, originX, originY, maxX, maxY);
+        return;
+    }
+
+    if (!m_FrameDepthActive && !bin.Empty())
     {
         // Only for a tile with triangles: one with none draws its background
         // and reads no depth.
-        std::fill(depth, depth + static_cast<size_t>(tile) * tile, static_cast<uint16_t>(kDepthMax));
+        clearDepth();
     }
-
     if (m_HasBackground)
     {
-        FillBackground(originX, originY, maxX, maxY);
+        FillBackground(target, maxX, maxY);
     }
     for (uint32_t entry : bin)
     {
-        FillTriangleInTile(TriAt(entry), originX, originY, maxX, maxY, depth, depthStride, originX, originY, stats);
+        FillTriangleInTile(TriAt(entry), maxX, maxY, target, 0.0f, 0.0f, stats);
     }
 }
 
-void Raster3D::FillTriangleInTile(const RasterTri& tri, int minX, int minY, int maxX, int maxY, uint16_t* depth,
-                                  int depthStride, int tileOriginX, int tileOriginY, RasterStats& stats)
+void Raster3D::FillTriangleInTile(const RasterTri& tri, int maxX, int maxY, const TileTarget& target, float shiftX,
+                                  float shiftY, RasterStats& stats)
 {
-    const TriVertex& v0 = tri.v[0];
-    const TriVertex& v1 = tri.v[1];
-    const TriVertex& v2 = tri.v[2];
+    const int minX = target.originX;
+    const int minY = target.originY;
+    TriVertex v0 = tri.v[0];
+    TriVertex v1 = tri.v[1];
+    TriVertex v2 = tri.v[2];
+    for (TriVertex* v : { &v0, &v1, &v2 })
+    {
+        v->x += shiftX;
+        v->y += shiftY;
+    }
 
     // Clamp the walk to where this triangle actually is inside this tile.
     const float loX = std::min(v0.x, std::min(v1.x, v2.x));
@@ -2178,9 +2487,10 @@ void Raster3D::FillTriangleInTile(const RasterTri& tri, int minX, int minY, int 
                 const float baseU = sU.at0 + sU.dy * fy + sU.dx * fx;
                 const float baseV = sV.at0 + sV.dy * fy + sV.dx * fx;
                 const float baseZ = sZ.at0 + sZ.dy * fy + sZ.dx * fx;
-                uint8_t* const fbRow = m_Buffer + static_cast<size_t>(row) * m_Width * m_BytesPerPixel;
+                uint8_t* const fbRow = target.colour + (row - minY) * target.colourStride -
+                                       static_cast<ptrdiff_t>(minX) * static_cast<ptrdiff_t>(m_BytesPerPixel);
                 uint16_t* const depthRow =
-                    depth + static_cast<ptrdiff_t>(row - tileOriginY) * depthStride - tileOriginX;
+                    target.depth + static_cast<ptrdiff_t>(row - minY) * target.depthStride - minX;
                 int runX = spanStart;
                 while (runX <= spanEnd)
                 {

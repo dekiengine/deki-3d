@@ -421,6 +421,7 @@ void Mesh3DPass::Start(const Deki::Object* sceneObject)
     // one must be whole in the buffer, not partly on the GPU.
     m_Config.composeOnGpu = cam3d.composeOnGpu && m_Camera->clearEveryFrame;
     m_Config.samples = static_cast<int>(cam3d.antialiasing);
+    m_Config.softwareSamples = static_cast<int>(cam3d.softwareAntialiasing);
 #ifdef DEKI_EDITOR
     // Must stay one thread inside the editor, whatever the scene asks for.
     // The editor unloads package DLLs for hot reload, and joining a thread
