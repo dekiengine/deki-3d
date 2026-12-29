@@ -10,12 +10,14 @@
 #include "deki-rendering/CameraComponent.h"
 #include "deki-rendering/DekiRenderer.h"  // DekiRendering::RenderContext
 #include "deki-rendering/DekiRenderPassRegistry.h"
+#include "deki-rendering/DirtyRegion.h"
 #include "deki-rendering/QuadBlit.h"  // NoteWritten
 #include "deki-rendering/RenderingFeatures.h"
 #ifdef DEKI_FEATURE_LIGHTS
 #include "deki-rendering/Light.h"
 #endif
 
+#include <deki/Engine.h>
 #include <deki/LogSystem.h>
 #include <deki/Object.h>
 #include <deki/Scene.h>
@@ -26,6 +28,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <initializer_list>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -161,9 +165,8 @@ const T* FindInSubtree(const Deki::Object* object, Pick pick)
 }
 
 template <typename T, typename Pick>
-const T* FindInScene(const Deki::Object* anyObject, Pick pick)
+const T* FindInScene(const Deki::Scene* scene, Pick pick)
 {
-    const Deki::Scene* scene = anyObject ? anyObject->GetOwnerScene() : nullptr;
     if (!scene)
     {
         return nullptr;
@@ -176,6 +179,12 @@ const T* FindInScene(const Deki::Object* anyObject, Pick pick)
         }
     }
     return nullptr;
+}
+
+template <typename T, typename Pick>
+const T* FindInScene(const Deki::Object* anyObject, Pick pick)
+{
+    return FindInScene<T>(anyObject ? anyObject->GetOwnerScene() : nullptr, pick);
 }
 
 /// The object's world transform as a matrix.
@@ -263,9 +272,330 @@ Mesh3DBackend* Mesh3DPass::Gpu()
     return m_Gpu;
 }
 
+bool Mesh3DPass::InSoftware([[maybe_unused]] const Deki::Scene* scene) const
+{
+#ifdef DEKI_CAPABILITY_OPENGL
+    if (m_GpuTried && !m_Gpu)
+    {
+        return true;
+    }
+    const Mesh3DSettings* settings =
+        FindInScene<Mesh3DSettings>(scene, [](const Mesh3DSettings&) { return true; });
+    return settings && settings->renderer == Mesh3DRenderer::Software;
+#else
+    return true;
+#endif
+}
+
+bool Mesh3DPass::DrawsInStrips(Deki::Scene* scene) const
+{
+    const uint32_t serial = Deki::Engine::GetInstance().GetSceneSystem().GetRootSceneSerial();
+    // With nothing 3D in the scene there is nothing it draws.
+    return ((m_WholeSceneSerial == 0 || serial != m_WholeSceneSerial) && InSoftware(scene)) || DrawsOnlyInBlits(scene);
+}
+
+bool Mesh3DPass::DrawsInBlits(Deki::Scene* scene) const
+{
+    // With nothing 3D in the scene there is nothing it writes.
+    return !InSoftware(scene) || DrawsOnlyInBlits(scene);
+}
+
+bool Mesh3DPass::DrawsOnlyInBlits(Deki::Scene* scene) const
+{
+    return !FindInScene<MeshComponent>(scene, [](const MeshComponent&) { return true; });
+}
+
+void Mesh3DPass::NoStrips(const char* why)
+{
+    if (m_WholeSceneSerial != m_SceneSerial)
+    {
+        m_WholeSceneSerial = m_SceneSerial;
+        DEKI_LOG_WARNING("Mesh3DPass: %s, so the scene is drawn in whole frames, not strips, which is slower", why);
+    }
+}
+
+namespace
+{
+/// Adds `values` to `hash`, one number for all of them.
+void Mix(uint64_t& hash, std::initializer_list<float> values)
+{
+    for (const float value : values)
+    {
+        uint32_t bits = 0;
+        std::memcpy(&bits, &value, sizeof(bits));
+        hash = (hash ^ bits) * 1099511628211ull;
+        hash ^= hash >> 32;
+    }
+}
+
+void Mix(uint64_t& hash, const void* what, uint32_t revision)
+{
+    hash = (hash ^ reinterpret_cast<uintptr_t>(what)) * 1099511628211ull;
+    hash = (hash ^ revision) * 1099511628211ull;
+    hash ^= hash >> 32;
+}
+
+/// What a perspective camera shows, to clip space: where it looks from and
+/// along, and how wide.
+struct Eyepiece
+{
+    Deki::Vector3 at;
+    Deki::Mat4 view;
+    Deki::Mat4 projection;
+};
+Eyepiece EyepieceOf(const DekiRendering::CameraComponent& lens, const Deki::Vector3& at, const Deki::Mat4& basis,
+                    int32_t width, int32_t height)
+{
+    const Deki::Vector3 forward = TransformDirection(basis, Deki::Vector3(0.0f, 0.0f, -1.0f));
+    const Deki::Vector3 up = TransformDirection(basis, Deki::Vector3(0.0f, 1.0f, 0.0f));
+    const float aspect = static_cast<float>(width) / static_cast<float>(height);
+    // The field of view is vertical on every screen; a wider one sees more at
+    // the sides.
+    return { at, LookAt(at, at + forward, up),
+             Perspective(lens.fieldOfView * kPi / 180.0f, aspect, lens.nearPlane, lens.farPlane) };
+}
+
+/// Where an object is.
+void Mix(uint64_t& hash, const Deki::Object* obj)
+{
+    const Deki::Mat4 model = ModelOf(obj);
+    for (int column = 0; column < 4; ++column)
+    {
+        Mix(hash, { model.m[column][0], model.m[column][1], model.m[column][2] });
+    }
+}
+}  // namespace
+
+void Mesh3DPass::AddChanges(Deki::Object* obj, const DekiRendering::RenderContext& ctx,
+                            [[maybe_unused]] DekiRendering::DirtyRegion& changed)
+{
+    if (!obj || !ctx.camera || !ctx.camera->GetOwner())
+    {
+        return;
+    }
+    if (m_MeasuredFrame != ctx.contentFrame)
+    {
+        // The frame's first: the eye, the settings and the lights.
+        m_MeasuredFrame = ctx.contentFrame;
+        const DekiRendering::CameraComponent& camera = *ctx.camera;
+        m_Measured = 14695981039346656037ull;
+        Mix(m_Measured, camera.GetOwner());
+        Mix(m_Measured, { static_cast<float>(ctx.width), static_cast<float>(ctx.height), camera.fieldOfView,
+                          camera.nearPlane, camera.farPlane });
+        const Mesh3DSettings* const settings =
+            FindInScene<Mesh3DSettings>(obj, [](const Mesh3DSettings&) { return true; });
+        if (settings)
+        {
+            Mix(m_Measured,
+                { static_cast<float>(settings->softwareAntialiasing), static_cast<float>(settings->TileSize()),
+                  settings->perspectiveCorrect ? 1.0f : 0.0f, settings->linearError,
+                  static_cast<float>(settings->pixels), settings->smoothEdges ? 1.0f : 0.0f,
+                  settings->vertexSnap ? 1.0f : 0.0f });
+        }
+#ifdef DEKI_FEATURE_LIGHTS
+        static std::vector<const DekiRendering::Light*> s_Lights;
+        DekiRendering::Light::InScene(obj->GetOwnerScene(), s_Lights);
+        for (const DekiRendering::Light* light : s_Lights)
+        {
+            Mix(m_Measured, light->GetOwner());
+            Mix(m_Measured, { static_cast<float>(light->type), static_cast<float>(light->color.r),
+                              static_cast<float>(light->color.g), static_cast<float>(light->color.b),
+                              light->intensity, light->skyAndGround ? 1.0f : 0.0f,
+                              static_cast<float>(light->groundColor.r), static_cast<float>(light->groundColor.g),
+                              static_cast<float>(light->groundColor.b), light->range, light->spotAngle,
+                              light->spotSoftness, light->yaw, light->pitch, static_cast<float>(light->bands) });
+        }
+#endif
+        if (!IsPerspective(camera) || m_Measured == 0)
+        {
+            m_Measured = 0;
+        }
+        else
+        {
+            const Deki::Object* const eye = camera.GetOwner();
+#ifdef DEKI_TRANSFORM_3D
+            const float eyeZ = eye->GetWorldZ();
+#else
+            const float eyeZ = 0.0f;
+#endif
+            const Eyepiece eyepiece =
+                EyepieceOf(camera, Deki::Vector3(eye->GetWorldX(), eye->GetWorldY(), eyeZ), CameraRotation(eye),
+                           ctx.width, ctx.height);
+            m_MeasuredToClip = Mul(eyepiece.projection, eyepiece.view);
+            m_Spans.assign(static_cast<size_t>((ctx.height + kSpanRows - 1) / kSpanRows), Span{ ctx.width, 0 });
+        }
+    }
+    const MeshComponent* const mesh = obj->GetComponent<MeshComponent>();
+    if (m_Measured == 0 || !mesh)
+    {
+        return;
+    }
+    const Mesh3D* const geometry = mesh->Resolve();
+    bool known = !mesh->IsBackdrop() && !mesh->IsOverlay() && !obj->GetComponent<MeshStandInComponent>() &&
+                 (!geometry || geometry->revision != 0);
+    if (geometry && known)
+    {
+        Mix(m_Measured, obj);
+        Mix(m_Measured, geometry, geometry->revision);
+        AddSpans(geometry->boundsMin, geometry->boundsMax, Mul(m_MeasuredToClip, ModelOf(obj)), ctx.width, ctx.height);
+        BuildMaterials(*mesh, mesh->shading);
+        for (const Material3D& material : m_Materials)
+        {
+            known = known && (!material.texture || material.texture->revision != 0);
+            Mix(m_Measured, material.texture, material.texture ? material.texture->revision : 0);
+            Mix(m_Measured, nullptr, material.tint);
+            Mix(m_Measured, { static_cast<float>(material.shading), material.doubleSided ? 1.0f : 0.0f,
+                              material.alphaTest ? 1.0f : 0.0f, material.opacity });
+        }
+    }
+    if (!known)
+    {
+        m_Measured = 0;
+    }
+}
+
+void Mesh3DPass::FinishChanges(const DekiRendering::RenderContext& ctx, DekiRendering::DirtyRegion& changed)
+{
+    if (m_MeasuredFrame != ctx.contentFrame)
+    {
+        // No mesh this frame. Gone since the last, they leave their place.
+        m_MeasuredFrame = ctx.contentFrame;
+        m_Measured = 0;
+        if (m_KeptActive)
+        {
+            m_KeptActive = false;
+            m_Kept = 0;
+            changed.SetFull();
+        }
+        m_LastSpans.clear();
+        return;
+    }
+    if (m_Measured == 0)
+    {
+        m_Spans.clear();
+    }
+    if (m_Measured == 0 || m_Measured != m_Kept)
+    {
+        if (m_Spans.empty() || m_Spans.size() != m_LastSpans.size() || !m_KeptActive)
+        {
+            changed.SetFull();
+        }
+        else
+        {
+            // Where they were and where they are. Rows are taken together as
+            // the strips are, which draw and send one part each.
+            const size_t step = static_cast<size_t>(std::max<int32_t>(1, m_StripRows / kSpanRows));
+            for (size_t row = 0; row < m_Spans.size(); row += step)
+            {
+                Span both{ ctx.width, 0 };
+                for (size_t i = row; i < std::min(row + step, m_Spans.size()); ++i)
+                {
+                    both.left = std::min({ both.left, m_Spans[i].left, m_LastSpans[i].left });
+                    both.right = std::max({ both.right, m_Spans[i].right, m_LastSpans[i].right });
+                }
+                if (both.left < both.right)
+                {
+                    changed.Add(both.left, static_cast<int32_t>(row) * kSpanRows, both.right,
+                                static_cast<int32_t>(row + step) * kSpanRows);
+                }
+            }
+        }
+    }
+    m_LastSpans = m_Spans;
+}
+
+void Mesh3DPass::AddSpans(const Deki::Vector3& boxMin, const Deki::Vector3& boxMax, const Deki::Mat4& toClip,
+                          int32_t width, int32_t height)
+{
+    if (m_Spans.empty())
+    {
+        return;
+    }
+    float x[8], y[8];
+    for (int i = 0; i < 8; ++i)
+    {
+        float w = 1.0f;
+        const Deki::Vector3 at = TransformPoint(toClip,
+                                                Deki::Vector3((i & 1) ? boxMax.x : boxMin.x,
+                                                              (i & 2) ? boxMax.y : boxMin.y,
+                                                              (i & 4) ? boxMax.z : boxMin.z),
+                                                w);
+        if (!(at.z + w > 0.0f) || !(w > 0.0f))
+        {
+            m_Spans.clear();
+            return;
+        }
+        x[i] = (at.x / w * 0.5f + 0.5f) * static_cast<float>(width);
+        y[i] = (0.5f - at.y / w * 0.5f) * static_cast<float>(height);
+    }
+    // What the corners enclose: in a row, from the leftmost to the rightmost
+    // of the box's edges, which are all its outline is made of. A little wider, for what is rounded on
+    // the way and pixels made from their neighbours.
+    constexpr float kAround = 3.0f;
+    const float rows = static_cast<float>(kSpanRows);
+    for (int a = 0; a < 8; ++a)
+    {
+        for (int b : { a | 1, a | 2, a | 4 })
+        {
+            if (b == a)
+            {
+                continue;
+            }
+            const float top = std::min(y[a], y[b]), bottom = std::max(y[a], y[b]);
+            const float slope = bottom - top > 1.0e-3f ? (x[b] - x[a]) / (y[b] - y[a]) : 0.0f;
+            const float past = static_cast<float>(m_Spans.size());
+            const int first = static_cast<int>(std::max(0.0f, std::min(past, std::floor((top - kAround) / rows))));
+            const int last = static_cast<int>(std::max(-1.0f, std::min(past - 1.0f, std::floor((bottom + kAround) / rows))));
+            for (int row = first; row <= last; ++row)
+            {
+                float left = std::min(x[a], x[b]), right = std::max(x[a], x[b]);
+                if (slope != 0.0f)
+                {
+                    const float upper = static_cast<float>(row) * rows - kAround, lower = upper + rows + 2.0f * kAround;
+                    const float atUpper = x[a] + (upper - y[a]) * slope, atLower = x[a] + (lower - y[a]) * slope;
+                    left = std::max(left, std::min(atUpper, atLower));
+                    right = std::min(right, std::max(atUpper, atLower));
+                }
+                Span& span = m_Spans[static_cast<size_t>(row)];
+                const float most = static_cast<float>(width);
+                span.left = std::min(span.left, static_cast<int32_t>(std::max(0.0f, std::min(most, left - kAround))));
+                span.right = std::max(span.right, static_cast<int32_t>(std::max(0.0f, std::min(most, right + kAround + 1.0f))));
+            }
+        }
+    }
+}
+
 void Mesh3DPass::BeginFrame(DekiRendering::RenderContext& ctx)
 {
     DEKI_PROFILE_SCOPE_C("rendering", "3D begin frame");
+    m_Strips = ctx.contentFrame != 0 && ctx.viewHeight > 0;
+    m_HadMesh = false;
+    m_StripFilled = false;
+    m_TookClear = false;
+    m_LaterStrip = m_Strips && ctx.contentFrame == m_StripFrame;
+    m_StripTop = ctx.viewTop;
+    m_StripRows = ctx.height;
+    m_StripPart = ctx.redraw;
+    if (m_Strips && !m_LaterStrip && m_MeasuredFrame == ctx.contentFrame && m_Measured != 0 && m_Measured == m_Kept)
+    {
+        // Nothing of the meshes changed since the last frame, so its
+        // triangles are this one's too.
+        m_StripFrame = ctx.contentFrame;
+        m_LaterStrip = true;
+    }
+    if (m_LaterStrip)
+    {
+        // The frame's triangles are kept from its first strip.
+        m_Buffer = ctx.buffer;
+        m_Started = true;
+        m_Active = m_StripFrameActive;
+        m_Pending = false;
+        return;
+    }
+    m_StripFrame = m_Strips ? ctx.contentFrame : 0;
+    m_StripFrameActive = false;
+    m_Kept = 0;
+    m_KeptActive = false;
     // The frame before this one, as the backend counted it.
     if (m_Started && m_Backend)
     {
@@ -292,9 +622,16 @@ void Mesh3DPass::BeginFrame(DekiRendering::RenderContext& ctx)
 
     m_Camera = ctx.camera;
     m_Buffer = ctx.buffer;
-    m_Width = ctx.width;
-    m_Height = ctx.height;
+    m_Width = ctx.viewWidth > 0 ? ctx.viewWidth : ctx.width;
+    m_Height = ctx.viewHeight > 0 ? ctx.viewHeight : ctx.height;
     m_Format = ctx.format;
+    m_SceneSerial = Deki::Engine::GetInstance().GetSceneSystem().GetRootSceneSerial();
+    if (m_Strips && ctx.width < m_Width)
+    {
+        NoStrips("strips of columns hold no rows of 3D tiles");
+        // Not started, so nothing of this frame draws.
+        m_Started = true;
+    }
 }
 
 /// Sets up the projection when the first object comes past. Not done in
@@ -324,8 +661,6 @@ void Mesh3DPass::Start(const Deki::Object* sceneObject)
         return;
     }
 
-    // The field of view is vertical on every screen; a wider one sees more at
-    // the sides.
     const float fovY = lens->fieldOfView * kPi / 180.0f;
 
 #ifdef DEKI_TRANSFORM_3D
@@ -352,15 +687,10 @@ void Mesh3DPass::Start(const Deki::Object* sceneObject)
     // The editor's camera is a 2D pan and zoom, so the preview looks straight
     // down -Z instead of using its rotation.
     const Deki::Mat4 basis = throughSceneCamera ? CameraRotation(cameraObject) : Deki::Mat4::Identity();
-    const Deki::Vector3 forward = TransformDirection(basis, Deki::Vector3(0.0f, 0.0f, -1.0f));
-    const Deki::Vector3 up = TransformDirection(basis, Deki::Vector3(0.0f, 1.0f, 0.0f));
-
-    const float aspect = static_cast<float>(m_Width) / static_cast<float>(m_Height);
-    const Deki::Mat4 projection = Perspective(fovY, aspect, lens->nearPlane, lens->farPlane);
-    const Deki::Mat4 view = LookAt(eye, eye + forward, up);
-    m_ViewProjection = Mul(projection, view);
-    m_View = view;
-    m_Projection = projection;
+    const Eyepiece eyepiece = EyepieceOf(*lens, eye, basis, m_Width, m_Height);
+    m_ViewProjection = Mul(eyepiece.projection, eyepiece.view);
+    m_View = eyepiece.view;
+    m_Projection = eyepiece.projection;
     m_PixelsAtOne = static_cast<float>(m_Height) * 0.5f / std::max(std::tan(fovY * 0.5f), 1e-4f);
     m_Eye = eye;
 
@@ -373,6 +703,15 @@ void Mesh3DPass::Start(const Deki::Object* sceneObject)
 
     m_Config = RasterConfig{};
     m_Config.tileSize = cam3d.TileSize();
+    // A strip is in fast memory whole, so its tiles are there for the depth
+    // and to share the work out, not to stay in a cache.
+    // A multiple of 64 wide, so that a tile's rows begin where wide loads and
+    // stores can whatever the bytes a pixel.
+    constexpr int kStripTiles = 5;
+    m_Config.tileWidth = m_Strips ? (m_Config.tileSize * kStripTiles + 63) / 64 * 64 : 0;
+    m_Config.linearError = cam3d.linearError;
+    m_Config.pixels = cam3d.pixels;
+    m_Config.smoothEdges = cam3d.smoothEdges;
     m_Config.perspectiveCorrect = cam3d.perspectiveCorrect;
     m_Config.vertexSnap = cam3d.vertexSnap;
 
@@ -464,8 +803,21 @@ void Mesh3DPass::Start(const Deki::Object* sceneObject)
         RequestDrawTimes();
     }
     m_TimedSeen = 0;
-    m_Backend->BeginFrame(m_Buffer, m_Width, m_Height, m_Format, m_Config);
+    if (m_Strips && m_Backend != &m_Raster)
+    {
+        NoStrips("a GPU draws its meshes");
+        return;
+    }
+    // Nowhere to draw yet when it is drawn in strips: each is given as it is
+    // filled.
+    m_Backend->BeginFrame(m_Strips ? nullptr : m_Buffer, m_Width, m_Height, m_Format, m_Config);
     m_Active = true;
+    m_StripFrameActive = m_Strips;
+    if (m_Strips)
+    {
+        m_Kept = m_MeasuredFrame == m_StripFrame ? m_Measured : 0;
+        m_KeptActive = true;
+    }
     m_Pending = false;
     DrawShadows();
     DrawMirror(sceneObject);
@@ -1214,13 +1566,44 @@ void Mesh3DPass::DrawLaidOver()
     m_LaidOverCount = 0;
 }
 
-void Mesh3DPass::EndBatch()
+void Mesh3DPass::EndBatch(const DekiRendering::NextStrip* next)
 {
-    DrawGround();
-    DrawBackdrops();
-    DrawLaidOver();
-    DrawOverlays();
-    m_Backend->EndFrame();
+    if (!m_LaterStrip)
+    {
+        DrawGround();
+        DrawBackdrops();
+        DrawLaidOver();
+        DrawOverlays();
+    }
+    if (m_Strips)
+    {
+        if (m_Pending && !m_StripFilled)
+        {
+            m_StripFilled = true;
+            // The strip after this one, begun while this one is finished:
+            // over the clear alone, as this one is.
+            Raster3D::StripAhead ahead{ nullptr, nullptr };
+            const bool begins = next && next->pass == this && m_TookClear;
+            if (begins)
+            {
+                ahead.take = [](void* user, Raster3D::Strip& strip)
+                {
+                    const auto* const from = static_cast<const DekiRendering::NextStrip*>(user);
+                    return from->take(from->user, strip.buffer, strip.top, strip.rows, strip.part);
+                };
+                ahead.user = const_cast<DekiRendering::NextStrip*>(next);
+            }
+            m_Raster.FillStrip(m_Buffer, m_StripTop, m_StripRows, m_StripPart, begins ? &ahead : nullptr);
+            if (m_Raster.Overflowed())
+            {
+                NoStrips("a frame has more triangles than one batch");
+            }
+        }
+    }
+    else
+    {
+        m_Backend->EndFrame();
+    }
     // Where the 2D is drawn on the GPU, what the batch wrote into the buffer
     // goes over the 2D before it and under the 2D after.
     if (m_Pending && m_Backend->WritesBuffer())
@@ -1230,18 +1613,48 @@ void Mesh3DPass::EndBatch()
     m_Pending = false;
 }
 
-void Mesh3DPass::Flush()
+void Mesh3DPass::Flush(const DekiRendering::NextStrip* next)
 {
     if (!m_Pending)
     {
         return;
     }
-    EndBatch();
+    EndBatch(next);
+    if (m_Strips)
+    {
+        return;
+    }
     m_TimedSeen = 0;
     m_Backend->BeginFrame(m_Buffer, m_Width, m_Height, m_Format, m_Config);
 }
 
-void Mesh3DPass::PreExecute(Deki::Object* obj, [[maybe_unused]] DekiRendering::RenderContext& ctx)
+void Mesh3DPass::TakeClear()
+{
+    // The frame's clear before anything of the mesh is written: a frame of
+    // more than one batch fills while its meshes are drawn. The software
+    // rasteriser takes it as one pixel and draws it under each tile as it
+    // fills it, which saves the clear's own pass over the screen.
+    if (m_Backend->WritesBuffer() && QuadBlit::PendingClear())
+    {
+        uint8_t pixel[4];
+        if (m_Backend == &m_Raster && QuadBlit::TakePendingClear(m_Buffer, pixel))
+        {
+            m_Raster.SetBackground(pixel);
+            m_TookClear = true;
+        }
+        else
+        {
+            QuadBlit::BeforeWriting(m_Buffer);
+        }
+    }
+}
+
+bool Mesh3DPass::WantsObject(Deki::Object* obj) const
+{
+    return obj && obj->GetComponent<MeshComponent>() != nullptr;
+}
+
+void Mesh3DPass::PreExecute(Deki::Object* obj, DekiRendering::RenderContext& ctx)
 {
     if (!m_Started && obj)
     {
@@ -1257,11 +1670,12 @@ void Mesh3DPass::PreExecute(Deki::Object* obj, [[maybe_unused]] DekiRendering::R
     {
         return;  // still in a run of meshes: keep batching
     }
-    Flush();
+    Flush(ctx.next);
 }
 
 void Mesh3DPass::Execute(Deki::Object* obj, [[maybe_unused]] DekiRendering::RenderContext& ctx)
 {
+    m_HadMesh = m_HadMesh || WantsObject(obj);
     DEKI_PROFILE_SCOPE_C("rendering", "3D mesh");
     if (!m_Started && obj)
     {
@@ -1276,6 +1690,18 @@ void Mesh3DPass::Execute(Deki::Object* obj, [[maybe_unused]] DekiRendering::Rend
     // A tint with no alpha left shows nothing, so nothing is drawn.
     if (!mesh || mesh->tintColor.a == 0)
     {
+        return;
+    }
+
+    if (m_Strips && m_StripFilled)
+    {
+        NoStrips("something 2D is drawn between its meshes");
+        return;
+    }
+    if (m_LaterStrip)
+    {
+        TakeClear();
+        m_Pending = true;
         return;
     }
 
@@ -1373,22 +1799,7 @@ void Mesh3DPass::Execute(Deki::Object* obj, [[maybe_unused]] DekiRendering::Rend
     const Deki::Mat4 normalMatrix = RotateZ(obj->GetWorldRotation());
 #endif
 
-    // The frame's clear before anything of the mesh is written: a frame of
-    // more than one batch fills while its meshes are drawn. The software
-    // rasteriser takes it as one pixel and draws it under each tile as it
-    // fills it, which saves the clear's own pass over the screen.
-    if (m_Backend->WritesBuffer() && QuadBlit::PendingClear())
-    {
-        uint8_t pixel[4];
-        if (m_Backend == &m_Raster && QuadBlit::TakePendingClear(m_Buffer, pixel))
-        {
-            m_Raster.SetBackground(pixel);
-        }
-        else
-        {
-            QuadBlit::BeforeWriting(m_Buffer);
-        }
-    }
+    TakeClear();
 
     // A backdrop waits for the batch's other meshes, which hide parts of it,
     // and so does ground for the solid ones that stand on it, wherever it is
@@ -1694,14 +2105,19 @@ void Mesh3DPass::BuildMaterials(const MeshComponent& mesh, ShadingModel shading)
     }
 }
 
-void Mesh3DPass::EndFrame([[maybe_unused]] DekiRendering::RenderContext& ctx)
+void Mesh3DPass::EndFrame(DekiRendering::RenderContext& ctx)
 {
     DEKI_PROFILE_SCOPE_C("rendering", "3D end frame");
     if (!m_Active)
     {
         return;
     }
-    EndBatch();  // whatever the last run of meshes left binned
+    // Whatever the last run of meshes left binned
+    EndBatch(ctx.next);
+    if (m_Strips && !m_StripFilled)
+    {
+        m_Raster.EndAhead();
+    }
     m_Active = false;
 }
 

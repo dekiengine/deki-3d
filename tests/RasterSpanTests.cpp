@@ -11,6 +11,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
+#include <cstdlib>
+#include <utility>
 #include <vector>
 
 #include "../Math3D.h"
@@ -230,6 +233,12 @@ Drawn Draw(const Cubes& cubes, const Material3D& material, const RasterConfig& c
     const Deki::Mat4 view = LookAt(Deki::Vector3(0.4f, 0.8f, 6.0f), Deki::Vector3(0, 0, 0), Deki::Vector3(0, 1, 0));
     Raster3D raster;
     raster.BeginFrame(drawn.pixels.data(), width, height, format, config);
+    if (config.pixels != Mesh3DPixels::All)
+    {
+        // Drawn only over a background it knows.
+        const std::vector<uint8_t> background(drawn.pixels.begin(), drawn.pixels.begin() + 4);
+        raster.SetBackground(background.data());
+    }
     raster.DrawMesh(cubes.mesh, &material, 1, Mul(projection, view), Deki::Mat4::Identity());
     raster.EndFrame();
     drawn.stats = raster.Stats();
@@ -266,6 +275,218 @@ void Light(Lighting lighting, Material3D& material, RasterConfig& config)
 }
 
 }  // namespace
+
+// A texture in blocks (Texture3D::blocked) draws as the same one in rows.
+TEST(RasterSpans, BlocksDrawWhatRowsDo)
+{
+    constexpr int kWidth = 96, kHeight = 72;
+    const Cubes cubes = MakeCubes();
+    const Texture rows = MakeTexture(Kind::Palette888);
+    Texture blocks = MakeTexture(Kind::Palette888);
+    for (int y = 0; y < kTex; ++y)
+    {
+        for (int x = 0; x < kTex; ++x)
+        {
+            blocks.texels[BlockedTexel(x, y, kTexShift)] = rows.texels[static_cast<size_t>(y) * kTex + x];
+        }
+    }
+    blocks.view.blocked = true;
+    for (const Deki::ColorFormat format :
+         { Deki::ColorFormat::RGB565, Deki::ColorFormat::RGB888, Deki::ColorFormat::ARGB8888 })
+    {
+        for (bool cutout : { false, true })
+        {
+            Material3D material;
+            material.alphaTest = cutout;
+            material.shading = ShadingModel::Unlit;
+            RasterConfig config;
+            config.tileSize = 16;
+            material.texture = &rows.view;
+            const Drawn want = Draw(cubes, material, config, format, kWidth, kHeight);
+            material.texture = &blocks.view;
+            EXPECT_EQ(Draw(cubes, material, config, format, kWidth, kHeight).pixels, want.pixels);
+        }
+    }
+}
+
+// Tiles wider than tall draw the same picture, on any number of threads.
+TEST(RasterSpans, WideTilesDrawWhatSquareOnesDo)
+{
+    constexpr int kWidth = 100, kHeight = 72;
+    const Cubes cubes = MakeCubes();
+    const Texture texture = MakeTexture(Kind::Palette888);
+    Material3D material;
+    material.texture = &texture.view;
+    for (int samples : { 1, 4 })
+    {
+        RasterConfig config;
+        config.tileSize = 16;
+        config.softwareSamples = samples;
+        const Drawn want = Draw(cubes, material, config, Deki::ColorFormat::RGB888, kWidth, kHeight);
+        for (int width : { 24, 80, 1000 })
+        {
+            for (int threads : { 1, 2, 3 })
+            {
+                SCOPED_TRACE(::testing::Message() << width << " wide, " << threads << " threads, " << samples);
+                config.tileWidth = width;
+                config.threadCount = threads;
+                const Drawn drawn = Draw(cubes, material, config, Deki::ColorFormat::RGB888, kWidth, kHeight);
+                // Where a span starts moves its texels by a rounding.
+                size_t differ = 0;
+                for (size_t i = 0; i < want.pixels.size(); i += 3)
+                {
+                    differ += !std::equal(&want.pixels[i], &want.pixels[i] + 3, &drawn.pixels[i]);
+                }
+                EXPECT_LT(differ, want.pixels.size() / 3 / 50);
+                if (samples == 1 && width == 1000)
+                {
+                    EXPECT_LT(drawn.stats.trianglesBinned, want.stats.trianglesBinned);
+                }
+            }
+        }
+    }
+}
+
+// A triangle drawn without perspective covers the same pixels, and its
+// texture is off by no more than it was allowed.
+TEST(RasterSpans, LinearTrianglesStayCloseToPerspective)
+{
+    constexpr int kWidth = 96, kHeight = 72;
+    const Cubes cubes = MakeCubes();
+    // A ramp: a texel off is a small step in colour.
+    Texture ramp = MakeTexture(Kind::Palette888);
+    ramp.palette888.resize(256);
+    for (int i = 0; i < 256; ++i)
+    {
+        ramp.palette888[i] = static_cast<uint32_t>(i);
+    }
+    for (int i = 0; i < kTex * kTex; ++i)
+    {
+        // Up and down again, so it repeats without a jump.
+        const int x = i % kTex;
+        ramp.texels[i] = static_cast<uint8_t>(100 + 10 * (x < kTex / 2 ? x : kTex - 1 - x));
+    }
+    ramp.view.palette888 = ramp.palette888.data();
+    Material3D material;
+    material.texture = &ramp.view;
+    material.shading = ShadingModel::Unlit;
+    RasterConfig config;
+    config.tileSize = 16;
+    const Drawn want = Draw(cubes, material, config, Deki::ColorFormat::RGB888, kWidth, kHeight);
+    config.linearError = 1.0f;
+    const Drawn drawn = Draw(cubes, material, config, Deki::ColorFormat::RGB888, kWidth, kHeight);
+    EXPECT_EQ(drawn.stats.pixelsWritten, want.stats.pixelsWritten);
+    EXPECT_NE(drawn.pixels, want.pixels) << "no triangle was drawn without perspective";
+    for (size_t i = 0; i < want.pixels.size(); i += 3)
+    {
+        // A texel for the error and one for where it falls between two.
+        ASSERT_LE(std::abs(int(want.pixels[i]) - int(drawn.pixels[i])), 20) << "at " << i / 3;
+    }
+}
+
+/// `picture` put together from half its pixels, in 8-bit channels: what a
+/// checkerboard frame should be. Within its border, beyond which there are no
+/// pixels to go by.
+int SmoothedFromHalf(const std::vector<uint8_t>& picture, int width, int x, int y, int channel)
+{
+    auto at = [&](int ax, int ay)
+    { return static_cast<int>(picture[(static_cast<size_t>(ay) * width + ax) * 3 + channel]); };
+    if (((x + y) & 1) == 0)
+    {
+        return (4 * at(x, y) + at(x - 1, y - 1) + at(x + 1, y - 1) + at(x - 1, y + 1) + at(x + 1, y + 1)) / 8;
+    }
+    return (at(x - 1, y) + at(x + 1, y) + at(x, y - 1) + at(x, y + 1)) / 4;
+}
+
+TEST(RasterSpans, ACheckerboardIsTheFrameSmoothedFromHalfItsPixels)
+{
+    constexpr int kWidth = 96, kHeight = 72;
+    const Cubes cubes = MakeCubes();
+    for (int k = 0; k < 9; ++k)
+    {
+        // The last is a palette in blocks, which small triangles have a loop
+        // of their own for.
+        const bool blocked = k == 8;
+        const Kind kind = blocked ? Kind::Palette888 : kKinds[k];
+        Texture texture = MakeTexture(kind);
+        if (blocked)
+        {
+            const std::vector<uint8_t> rows = texture.texels;
+            for (int y = 0; y < kTex; ++y)
+            {
+                for (int x = 0; x < kTex; ++x)
+                {
+                    texture.texels[BlockedTexel(x, y, kTexShift)] = rows[static_cast<size_t>(y) * kTex + x];
+                }
+            }
+            texture.view.pixels = texture.texels.data();
+            texture.view.blocked = true;
+        }
+        for (float linearError : { 0.0f, 1000.0f })
+        {
+            for (int tileWidth : { 0, 40 })
+            {
+                SCOPED_TRACE(::testing::Message() << (blocked ? "blocks" : kKindNames[k]) << ", linear error "
+                                                  << linearError << ", tiles " << tileWidth << " wide");
+                Material3D material;
+                material.texture = kind == Kind::Flat ? nullptr : &texture.view;
+                material.shading = ShadingModel::Unlit;
+                RasterConfig config;
+                config.tileSize = 16;
+                config.tileWidth = tileWidth;
+                config.linearError = linearError;
+                // Every pixel worked out with its own perspective, so both
+                // pictures have the same ones.
+                config.spanSubdivision = 1;
+                const Drawn whole = Draw(cubes, material, config, Deki::ColorFormat::RGB888, kWidth, kHeight);
+                config.pixels = Mesh3DPixels::Half;
+                const Drawn half = Draw(cubes, material, config, Deki::ColorFormat::RGB888, kWidth, kHeight);
+                EXPECT_LT(half.stats.pixelsWritten, whole.stats.pixelsWritten * 7 / 10);
+                int apart = 0;
+                for (int y = 1; y + 1 < kHeight; ++y)
+                {
+                    for (int x = 1; x + 1 < kWidth; ++x)
+                    {
+                        for (int c = 0; c < 3; ++c)
+                        {
+                            const int want = SmoothedFromHalf(whole.pixels, kWidth, x, y, c);
+                            const int got = half.pixels[(static_cast<size_t>(y) * kWidth + x) * 3 + c];
+                            apart += std::abs(want - got) > 3 ? 1 : 0;
+                        }
+                    }
+                }
+                // A texel's edge may fall on the other side of a pixel, as a
+                // step twice as long is rounded once.
+                EXPECT_LE(apart, kind == Kind::Flat ? 0 : kWidth * kHeight * 3 / 100);
+            }
+        }
+    }
+}
+
+TEST(RasterSpans, ACheckerboardInOtherFormatsIsTheSame)
+{
+    constexpr int kWidth = 96, kHeight = 72;
+    const Cubes cubes = MakeCubes();
+    const Texture texture = MakeTexture(Kind::RGB565);
+    Material3D material;
+    material.texture = &texture.view;
+    RasterConfig config;
+    config.tileSize = 16;
+    config.pixels = Mesh3DPixels::Half;
+    const Drawn rgb = Draw(cubes, material, config, Deki::ColorFormat::RGB888, kWidth, kHeight);
+    const Drawn argb = Draw(cubes, material, config, Deki::ColorFormat::ARGB8888, kWidth, kHeight);
+    const Drawn small = Draw(cubes, material, config, Deki::ColorFormat::RGB565, kWidth, kHeight);
+    for (size_t i = 0; i < static_cast<size_t>(kWidth) * kHeight; ++i)
+    {
+        for (int c = 0; c < 3; ++c)
+        {
+            ASSERT_EQ(rgb.pixels[i * 3 + c], argb.pixels[i * 4 + 2 - c]) << "at " << i;
+        }
+        const int v = small.pixels[i * 2] | (small.pixels[i * 2 + 1] << 8);
+        const int five = (v >> 11) << 3;
+        ASSERT_LE(std::abs(int(rgb.pixels[i * 3]) - five), 24) << "at " << i;
+    }
+}
 
 TEST(RasterSpans, TunedLoopsDrawWhatTheGenericLoopDraws)
 {
@@ -407,6 +628,414 @@ TEST(RasterSamples, AFrameInBatchesDrawsOne)
     ASSERT_GT(one.stats.batches, 1u);
     config.softwareSamples = 4;
     EXPECT_EQ(Draw(cubes, material, config, Deki::ColorFormat::RGB888, 96, 72).pixels, one.pixels);
+}
+
+namespace
+{
+/// The cubes' texture in blocks, which FillQuick draws in 24-bit colour.
+Texture MakeBlocks()
+{
+    const Texture rows = MakeTexture(Kind::Palette888);
+    Texture blocks = MakeTexture(Kind::Palette888);
+    for (int y = 0; y < kTex; ++y)
+    {
+        for (int x = 0; x < kTex; ++x)
+        {
+            blocks.texels[BlockedTexel(x, y, kTexShift)] = rows.texels[static_cast<size_t>(y) * kTex + x];
+        }
+    }
+    blocks.view.blocked = true;
+    return blocks;
+}
+
+/// The background `drawn` starts from, as SetBackground takes it.
+std::vector<uint8_t> BackgroundPixel(const Drawn& drawn)
+{
+    return std::vector<uint8_t>(drawn.pixels.begin(), drawn.pixels.begin() + 4);
+}
+
+/// The same frame as Draw's, in strips of `rows`, drawn in two buffers in
+/// turn that hold garbage, and only across `parts` of each strip, one after
+/// the other. With `ahead`, each is begun while the one before is finished,
+/// as a display that lends two buffers allows.
+Drawn DrawStrips(const Cubes& cubes, const Material3D& material, const RasterConfig& config, Deki::ColorFormat format,
+                 int width, int height, int rows, const std::vector<std::pair<int, int>>& parts, bool ahead,
+                 const std::vector<uint8_t>& background, int* begun)
+{
+    Drawn drawn;
+    drawn.pixels.resize(Deki::FrameBufferBytes(format, width, height));
+    const size_t bytes = Deki::FrameBufferBytes(format, 1, 1);
+    for (size_t i = 0; i < drawn.pixels.size(); ++i)
+    {
+        drawn.pixels[i] = background[i % bytes];
+    }
+    const Deki::Mat4 projection =
+        Perspective(1.0f, static_cast<float>(width) / static_cast<float>(height), 0.1f, 50.0f);
+    const Deki::Mat4 view = LookAt(Deki::Vector3(0.4f, 0.8f, 6.0f), Deki::Vector3(0, 0, 0), Deki::Vector3(0, 1, 0));
+    struct Feed
+    {
+        std::vector<Raster3D::Strip> strips;
+        size_t next = 0;
+        int begun = 0;
+    } feed;
+    std::vector<uint32_t> buffers[2];
+    for (std::vector<uint32_t>& buffer : buffers)
+    {
+        buffer.assign(Deki::FrameBufferBytes(format, width, rows) / 4 + 1, 0xA5A5A5A5u);
+    }
+    for (int top = 0; top < height; top += rows)
+    {
+        for (const auto& [left, right] : parts)
+        {
+            Raster3D::Strip strip;
+            strip.buffer = reinterpret_cast<uint8_t*>(buffers[feed.strips.size() & 1].data());
+            strip.top = top;
+            strip.rows = std::min(rows, height - top);
+            strip.part = Deki::Rect{ left, 0, right, strip.rows };
+            feed.strips.push_back(strip);
+        }
+    }
+    const Raster3D::StripAhead give{ [](void* user, Raster3D::Strip& next)
+                                     {
+                                         Feed& f = *static_cast<Feed*>(user);
+                                         if (f.next >= f.strips.size())
+                                         {
+                                             return false;
+                                         }
+                                         next = f.strips[f.next];
+                                         ++f.begun;
+                                         return true;
+                                     },
+                                     &feed };
+    Raster3D raster;
+    raster.BeginFrame(nullptr, width, height, format, config);
+    raster.DrawMesh(cubes.mesh, &material, 1, Mul(projection, view), Deki::Mat4::Identity());
+    for (size_t i = 0; i < feed.strips.size(); ++i)
+    {
+        const Raster3D::Strip& s = feed.strips[i];
+        feed.next = i + 1;
+        raster.SetBackground(background.data());
+        raster.FillStrip(s.buffer, s.top, s.rows, s.part, ahead ? &give : nullptr);
+        const size_t pitch = static_cast<size_t>(width) * bytes;
+        for (int y = 0; y < s.rows; ++y)
+        {
+            const size_t from = static_cast<size_t>(y) * pitch + static_cast<size_t>(s.part.left) * bytes;
+            std::memcpy(&drawn.pixels[static_cast<size_t>(s.top) * pitch + from], s.buffer + from,
+                        static_cast<size_t>(s.part.right - s.part.left) * bytes);
+        }
+        // Sent: whatever it held is gone, the strip begun in the other stays.
+        std::memset(s.buffer, 0x5A, pitch * static_cast<size_t>(s.rows));
+    }
+    drawn.stats = raster.Stats();
+    *begun = feed.begun;
+    return drawn;
+}
+}  // namespace
+
+// A frame in strips, each begun by a worker while the one before is finished,
+// is the frame drawn whole on one thread, however many threads and parts.
+TEST(RasterStripsAhead, AreTheWholeFrame)
+{
+    constexpr int kWidth = 240, kHeight = 144;
+    const Cubes cubes = MakeCubes();
+    const Texture texture = MakeBlocks();
+    Material3D material;
+    material.shading = ShadingModel::Unlit;
+    material.texture = &texture.view;
+    for (const Deki::ColorFormat format :
+         { Deki::ColorFormat::RGB565, Deki::ColorFormat::RGB888, Deki::ColorFormat::ARGB8888 })
+    {
+        for (int kind = 0; kind < 3; ++kind)
+        {
+            RasterConfig config;
+            config.tileSize = 24;
+            config.tileWidth = 48;
+            config.linearError = 0.5f;
+            config.pixels = kind == 1 ? Mesh3DPixels::Half : Mesh3DPixels::All;
+            config.softwareSamples = kind == 2 ? 4 : 1;
+            config.threadCount = 1;
+            const Drawn whole = Draw(cubes, material, config, format, kWidth, kHeight);
+            const std::vector<uint8_t> clear = BackgroundPixel(whole);
+            std::vector<uint8_t> split;
+            for (int threads : { 1, 2, 3 })
+            {
+                config.threadCount = threads;
+                for (const auto& parts : { std::vector<std::pair<int, int>>{ { 0, kWidth } },
+                                           std::vector<std::pair<int, int>>{ { 0, 64 }, { 64, 190 }, { 190, kWidth } } })
+                {
+                    for (int repeat = 0; repeat < 10; ++repeat)
+                    {
+                        SCOPED_TRACE(::testing::Message() << "format " << static_cast<int>(format) << ", kind " << kind
+                                                          << ", " << threads << " threads, " << parts.size()
+                                                          << " parts, time " << repeat);
+                        int begun = 0;
+                        const Drawn strips = DrawStrips(cubes, material, config, format, kWidth, kHeight, 24, parts,
+                                                        true, clear, &begun);
+                        ASSERT_EQ(strips.pixels.size(), whole.pixels.size());
+                        if (parts.size() == 1)
+                        {
+                            ASSERT_TRUE(strips.pixels == whole.pixels);
+                            EXPECT_EQ(strips.stats.pixelsWritten, whole.stats.pixelsWritten);
+                        }
+                        else
+                        {
+                            // A part that starts inside a tile steps along its
+                            // texture from there: a pixel between two texels
+                            // may take the other. The same on every thread.
+                            if (split.empty())
+                            {
+                                split = strips.pixels;
+                            }
+                            ASSERT_TRUE(strips.pixels == split);
+                            const size_t bytes = Deki::FrameBufferBytes(format, 1, 1);
+                            int differ = 0;
+                            for (size_t i = 0; i < split.size(); i += bytes)
+                            {
+                                differ += std::memcmp(&split[i], &whole.pixels[i], bytes) != 0;
+                            }
+                            EXPECT_LT(differ, kWidth * kHeight / 50);
+                        }
+                        EXPECT_EQ(begun, threads > 1 ? static_cast<int>(6 * parts.size()) - 1 : 0);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `picture`, half as wide and tall as the frame, made as large as it is.
+int SmoothedFromQuarter(const std::vector<uint8_t>& picture, int width, int x, int y, int channel)
+{
+    auto at = [&](int ax, int ay)
+    { return static_cast<int>(picture[(static_cast<size_t>(ay) * width + ax) * 3 + channel]); };
+    const int nearX = x / 2, nearY = y / 2;
+    const int farX = nearX + ((x & 1) != 0 ? 1 : -1), farY = nearY + ((y & 1) != 0 ? 1 : -1);
+    return (9 * at(nearX, nearY) + 3 * at(farX, nearY) + 3 * at(nearX, farY) + at(farX, farY)) / 16;
+}
+
+TEST(RasterSpans, SmoothEdgesComeNearerToSeveralSamples)
+{
+    constexpr int kWidth = 240, kHeight = 144;
+    const Cubes cubes = MakeCubes();
+    // Of one colour, so that only the edges differ.
+    Texture blocks = MakeBlocks();
+    std::fill(blocks.texels.begin(), blocks.texels.end(), static_cast<uint8_t>(5));
+    Material3D material;
+    material.shading = ShadingModel::Unlit;
+    material.texture = &blocks.view;
+    for (float linearError : { 0.0f, 0.5f })
+    {
+        RasterConfig config;
+        config.tileSize = 24;
+        config.tileWidth = 48;
+        config.linearError = linearError;
+        config.spanSubdivision = 1;
+        config.pixels = Mesh3DPixels::Quarter;
+        config.softwareSamples = 1;
+        const Drawn whole = Draw(cubes, material, config, Deki::ColorFormat::RGB888, kWidth, kHeight);
+        const std::vector<uint8_t> clear = BackgroundPixel(whole);
+        int begun = 0;
+        auto draw = [&](bool smooth, int threads)
+        {
+            config.smoothEdges = smooth;
+            config.threadCount = threads;
+            return DrawStrips(cubes, material, config, Deki::ColorFormat::RGB888, kWidth, kHeight, 24,
+                              { { 0, kWidth } }, true, clear, &begun);
+        };
+        const Drawn stairs = draw(false, 1), smooth = draw(true, 1), shared = draw(true, 2);
+        EXPECT_EQ(smooth.pixels, shared.pixels);
+        RasterConfig several = config;
+        several.pixels = Mesh3DPixels::All;
+        several.softwareSamples = 4;
+        const Drawn best = Draw(cubes, material, several, Deki::ColorFormat::RGB888, kWidth, kHeight);
+        auto off = [&best](const Drawn& drawn)
+        {
+            uint64_t sum = 0;
+            for (size_t i = 0; i < best.pixels.size(); ++i)
+            {
+                const int d = static_cast<int>(drawn.pixels[i]) - best.pixels[i];
+                sum += static_cast<uint64_t>(d * d);
+            }
+            return sum;
+        };
+        // The most there is to gain: a quarter of the pixels, of four samples
+        // each.
+        const Drawn small = Draw(cubes, material, several, Deki::ColorFormat::RGB888, kWidth / 2, kHeight / 2);
+        Drawn most = best;
+        for (int y = 2; y + 2 < kHeight; ++y)
+        {
+            for (int x = 2; x + 2 < kWidth; ++x)
+            {
+                for (int c = 0; c < 3; ++c)
+                {
+                    most.pixels[(static_cast<size_t>(y) * kWidth + x) * 3 + c] =
+                        static_cast<uint8_t>(SmoothedFromQuarter(small.pixels, kWidth / 2, x, y, c));
+                }
+            }
+        }
+        EXPECT_LT(off(smooth), off(stairs));
+        EXPECT_LT(off(smooth) - off(most), (off(stairs) - off(most)) / 2)
+            << "linearError " << linearError << ": stairs " << off(stairs) << ", smooth " << off(smooth) << ", most "
+            << off(most);
+    }
+}
+
+TEST(RasterSpans, AQuarterIsTheSmallerFrameSmoothed)
+{
+    constexpr int kWidth = 240, kHeight = 144;
+    const Cubes cubes = MakeCubes();
+    const Texture blocks = MakeBlocks(), rows = MakeTexture(Kind::RGB565);
+    for (const Texture* texture : { &blocks, &rows })
+    {
+        for (const Deki::ColorFormat format :
+             { Deki::ColorFormat::RGB888, Deki::ColorFormat::ARGB8888, Deki::ColorFormat::RGB565 })
+        {
+            Material3D material;
+            material.shading = ShadingModel::Unlit;
+            material.texture = &texture->view;
+            RasterConfig config;
+            config.tileSize = 24;
+            config.tileWidth = 48;
+            config.linearError = 0.1f;
+            config.spanSubdivision = 1;
+            const Drawn small = Draw(cubes, material, config, Deki::ColorFormat::RGB888, kWidth / 2, kHeight / 2);
+            const Drawn whole = Draw(cubes, material, config, format, kWidth, kHeight);
+            config.pixels = Mesh3DPixels::Quarter;
+            const std::vector<uint8_t> clear = BackgroundPixel(whole);
+            int begun = 0;
+            for (int threads : { 1, 2 })
+            {
+                config.threadCount = threads;
+                // Parts that begin and end inside a two by two too.
+                for (const auto& parts : { std::vector<std::pair<int, int>>{ { 0, kWidth } },
+                                           std::vector<std::pair<int, int>>{ { 0, 65 }, { 65, 190 }, { 190, kWidth } } })
+                {
+                    const Drawn quarter =
+                        DrawStrips(cubes, material, config, format, kWidth, kHeight, 24, parts, true, clear, &begun);
+                    SCOPED_TRACE(::testing::Message() << "format " << static_cast<int>(format) << ", " << threads
+                                                      << " threads, " << parts.size() << " parts, blocks "
+                                                      << (texture == &blocks));
+                    if (parts.size() == 1)
+                    {
+                        EXPECT_LT(quarter.stats.pixelsWritten, whole.stats.pixelsWritten * 4 / 10);
+                    }
+                    int apart = 0;
+                    for (int y = 2; y + 2 < kHeight; ++y)
+                    {
+                        for (int x = 2; x + 2 < kWidth; ++x)
+                        {
+                            const size_t i = static_cast<size_t>(y) * kWidth + x;
+                            for (int c = 0; c < 3; ++c)
+                            {
+                                const int want = SmoothedFromQuarter(small.pixels, kWidth / 2, x, y, c);
+                                int got, most = 4;
+                                if (format == Deki::ColorFormat::RGB565)
+                                {
+                                    const int v = quarter.pixels[i * 2] | (quarter.pixels[i * 2 + 1] << 8);
+                                    got = c == 0 ? (v >> 11) << 3 : c == 1 ? ((v >> 5) & 63) << 2 : (v & 31) << 3;
+                                    most = 24;
+                                }
+                                else if (format == Deki::ColorFormat::ARGB8888)
+                                {
+                                    got = quarter.pixels[i * 4 + 2 - c];
+                                }
+                                else
+                                {
+                                    got = quarter.pixels[i * 3 + c];
+                                }
+                                apart += std::abs(want - got) > most ? 1 : 0;
+                            }
+                        }
+                    }
+                    EXPECT_LT(apart, kWidth * kHeight * 3 / 50);
+                }
+            }
+        }
+    }
+}
+
+// What FillQuick draws is what the loop for any triangle does, but for an
+// edge a hair to one side and a texel's rounding: nothing is missing, inside a
+// face or where two meet.
+TEST(RasterQuick, DrawsWhatTheOtherLoopDoes)
+{
+    constexpr int kWidth = 320, kHeight = 240;
+    const Cubes cubes = MakeCubes();
+    const Texture blocks = MakeBlocks(), rows = MakeTexture(Kind::Palette888);
+    for (bool checkerboard : { false, true })
+    {
+        for (const Deki::ColorFormat format : { Deki::ColorFormat::RGB888, Deki::ColorFormat::ARGB8888 })
+        {
+            Material3D material;
+            material.shading = ShadingModel::Unlit;
+            RasterConfig config;
+            config.tileSize = 24;
+            config.pixels = checkerboard ? Mesh3DPixels::Half : Mesh3DPixels::All;
+            config.linearError = 0.1f;
+            material.texture = &rows.view;
+            const Drawn other = Draw(cubes, material, config, format, kWidth, kHeight);
+            material.texture = &blocks.view;
+            const Drawn quick = Draw(cubes, material, config, format, kWidth, kHeight);
+            const size_t bytes = Deki::FrameBufferBytes(format, 1, 1);
+            int differ = 0, missing = 0, drawn = 0;
+            for (size_t i = 0; i < static_cast<size_t>(kWidth) * kHeight; ++i)
+            {
+                const bool a = std::memcmp(&other.pixels[i * bytes], &other.pixels[0], bytes) != 0;
+                const bool b = std::memcmp(&quick.pixels[i * bytes], &quick.pixels[0], bytes) != 0;
+                drawn += a;
+                missing += a && !b;
+                differ += std::memcmp(&other.pixels[i * bytes], &quick.pixels[i * bytes], bytes) != 0;
+            }
+            SCOPED_TRACE(::testing::Message() << "checkerboard " << checkerboard << ", differ " << differ << ", missing "
+                                              << missing << " of " << drawn);
+            EXPECT_GT(drawn, 10000);
+            EXPECT_LT(missing, drawn / 400);
+            EXPECT_LT(differ, drawn / 8);
+        }
+    }
+}
+
+// Two triangles that make one flat face are drawn as one, and it shows only
+// in how many there are.
+TEST(RasterQuick, JoinsTheHalvesOfAFace)
+{
+    constexpr int kWidth = 320, kHeight = 240;
+    const Cubes cubes = MakeCubes();
+    // The same faces with every other triangle's twin far away in the list.
+    Cubes apart = MakeCubes();
+    std::vector<uint16_t> order;
+    for (size_t half : { 0, 3 })
+    {
+        for (size_t i = half; i < cubes.indices.size(); i += 6)
+        {
+            order.insert(order.end(), cubes.indices.begin() + static_cast<ptrdiff_t>(i),
+                         cubes.indices.begin() + static_cast<ptrdiff_t>(i) + 3);
+        }
+    }
+    apart.indices = order;
+    apart.mesh.indices = apart.indices.data();
+    const Texture blocks = MakeBlocks();
+    Material3D material;
+    material.shading = ShadingModel::Unlit;
+    material.texture = &blocks.view;
+    RasterConfig config;
+    config.tileSize = 24;
+    config.linearError = 4.0f;
+    const Drawn joined = Draw(cubes, material, config, Deki::ColorFormat::RGB888, kWidth, kHeight);
+    const Drawn halves = Draw(apart, material, config, Deki::ColorFormat::RGB888, kWidth, kHeight);
+    EXPECT_LT(joined.stats.trianglesClipped, halves.stats.trianglesClipped * 4 / 5);
+    // A texture on one plane is not quite where it is on two, but the faces
+    // cover the same pixels, the shared edge among them.
+    int drawn = 0, differ = 0;
+    for (size_t i = 0; i < joined.pixels.size(); i += 3)
+    {
+        const bool a = std::memcmp(&joined.pixels[i], &joined.pixels[0], 3) != 0;
+        const bool b = std::memcmp(&halves.pixels[i], &halves.pixels[0], 3) != 0;
+        drawn += a;
+        differ += a != b;
+    }
+    EXPECT_GT(drawn, 10000);
+    EXPECT_LT(differ, drawn / 400);
 }
 
 // By hand: how long a frame of textured, lit cubes takes to fill into an

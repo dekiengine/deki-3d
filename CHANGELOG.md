@@ -10,6 +10,17 @@ alongside one that has them.
 
 ## Unreleased
 
+### Added
+- **Meshes draw in strips in software**, filled in fast memory. A 3D picture that
+  stands still is not drawn again with `redrawChanges`, and one that moves leaves
+  what is around it.
+- **Textures of 256 colours, and in blocks** (`Texture3D::blocked`), which read
+  slow memory less when they are turned.
+- Settings for small processors, software only: `tileWidth`, `linearError`
+  (triangles too small to show it are drawn without perspective), `pixels`
+  (half or a quarter are drawn and the rest worked out) and `smoothEdges`
+  (edges smoothed at one sample a pixel).
+
 ### Changed
 - Code moved off C idioms, with no change in behaviour: `[[maybe_unused]]` in
   place of `(void)x`, `()` in place of `(void)` in parameter lists,

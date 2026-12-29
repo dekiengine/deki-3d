@@ -154,6 +154,12 @@ struct Texture3D
     // texel with the colours of three, for a 24-bit screen, and a texture that
     // darkens or glows by changing 256 numbers. The software rasteriser only.
     const uint32_t* palette888 = nullptr;
+    // With palette888 and at least 16 wide and 8 high: the texels lie in
+    // blocks of 16 by 8 (BlockedTexel), not in rows. A block is one line of
+    // a 128-byte cache, so a texture kept in slow memory, turned any way,
+    // fetches few lines: rows fetch a new one with nearly every texel of a
+    // texture drawn on its side. Best with `pixels` at a multiple of 128.
+    bool blocked = false;
     TexelFormat format = TexelFormat::RGB565;
     uint16_t width = 0;
     uint16_t height = 0;
@@ -179,6 +185,14 @@ struct Texture3D
 
     bool Valid() const { return pixels != nullptr && width > 0 && height > 0; }
 };
+
+/// Where the texel at x, y is in the pixels of a blocked texture
+/// (Texture3D::blocked) 1 << widthShift wide.
+inline size_t BlockedTexel(int x, int y, int widthShift)
+{
+    return (static_cast<size_t>(y & ~7) << widthShift) | (static_cast<size_t>(x & ~15) << 3) |
+           (static_cast<size_t>(y & 7) << 4) | static_cast<size_t>(x & 15);
+}
 
 struct Material3D
 {

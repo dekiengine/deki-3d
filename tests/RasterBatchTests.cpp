@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <cstring>
 #include <vector>
 
 #include "../Math3D.h"
@@ -390,4 +391,109 @@ TEST(RasterBatches, TheBackgroundIsWhatAClearWouldHaveLeft)
             EXPECT_GT(background, kSize * 8) << "the view has room the quads leave";
         }
     }
+}
+
+// A frame drawn strip by strip (Raster3D::FillStrip): each strip holds what
+// those rows of a whole frame do, wherever strips and tiles end.
+TEST(RasterStrips, StripsHoldWhatAWholeFrameDoes)
+{
+    Layers layers;
+    layers.Add(0.0f);
+    const std::vector<Submesh3D> subs = { Whole(layers) };
+    const uint16_t background = 0x1234;
+    const Drawn whole = Draw(layers, subs, 1 << 20, 1, 0, &background);
+
+    Mesh3D mesh;
+    mesh.vertices = layers.vertices.data();
+    mesh.vertexCount = static_cast<uint32_t>(layers.vertices.size());
+    mesh.layout = LayoutPNTC();
+    mesh.indices = layers.indices.data();
+    mesh.indexCount = static_cast<uint32_t>(layers.indices.size());
+    mesh.submeshes = subs.data();
+    mesh.submeshCount = 1;
+    mesh.boundsMin = Deki::Vector3(-1, -1, -1);
+    mesh.boundsMax = Deki::Vector3(6, 1.5f, 1);
+    Material3D material;
+    material.shading = ShadingModel::Unlit;
+    material.doubleSided = true;
+    uint8_t pixel[2];
+    DekiPixel::Store565(pixel, background);
+
+    const size_t pitch = Deki::FrameBufferBytes(kFormat, kSize, 1);
+    for (int threads : { 1, 2 })
+    {
+        for (int rows : { 16, 10, 24, static_cast<int>(kSize) })
+        {
+            for (int samples : { 1, 4 })
+            {
+                SCOPED_TRACE(::testing::Message() << threads << " threads, strips of " << rows << ", " << samples);
+                RasterConfig config;
+                config.tileSize = 16;
+                config.threadCount = threads;
+                config.softwareSamples = samples;
+                Raster3D raster;
+                std::vector<uint8_t> want = whole.pixels;
+                if (samples > 1)
+                {
+                    raster.BeginFrame(want.data(), kSize, kSize, kFormat, config);
+                    raster.SetBackground(pixel);
+                    raster.DrawMesh(mesh, &material, 1, Deki::Mat4::Ortho(-1, 1, -1, 1, -1, 1),
+                                    Deki::Mat4::Identity());
+                    raster.EndFrame();
+                }
+                raster.BeginFrame(nullptr, kSize, kSize, kFormat, config);
+                raster.DrawMesh(mesh, &material, 1, Deki::Mat4::Ortho(-1, 1, -1, 1, -1, 1), Deki::Mat4::Identity());
+                raster.EndFrame();
+                std::vector<uint8_t> got;
+                for (int top = 0; top < kSize; top += rows)
+                {
+                    const int height = std::min(rows, static_cast<int>(kSize) - top);
+                    // Bytes after the strip, to catch a row too many.
+                    std::vector<uint8_t> strip(pitch * height + 64, 0xAB);
+                    raster.SetBackground(pixel);
+                    raster.FillStrip(strip.data(), top, height);
+                    for (size_t i = pitch * height; i < strip.size(); ++i)
+                    {
+                        ASSERT_EQ(strip[i], 0xAB) << "written past the strip at " << top;
+                    }
+                    got.insert(got.end(), strip.begin(), strip.end() - 64);
+                }
+                EXPECT_EQ(got, want);
+                EXPECT_FALSE(raster.Overflowed());
+
+                // A part of a strip, over what is in it already: the same
+                // pixels, and none outside it.
+                const size_t each = pitch / kSize;
+                const Deki::Rect part{ 5, 3, 41, std::min(rows, 9) };
+                std::vector<uint8_t> strip(pitch * rows, 0xAB);
+                for (int y = part.top; y < part.bottom; ++y)
+                {
+                    for (int x = part.left; x < part.right; ++x)
+                    {
+                        std::memcpy(&strip[y * pitch + x * each], pixel, each);
+                    }
+                }
+                raster.FillStrip(strip.data(), 0, rows, part);
+                for (int y = 0; y < rows; ++y)
+                {
+                    for (int x = 0; x < kSize; ++x)
+                    {
+                        const bool in = x >= part.left && x < part.right && y >= part.top && y < part.bottom;
+                        const size_t at = y * pitch + x * each;
+                        ASSERT_EQ(strip[at], in ? want[at] : 0xAB) << x << ", " << y;
+                        ASSERT_EQ(strip[at + 1], in ? want[at + 1] : 0xAB) << x << ", " << y;
+                    }
+                }
+            }
+        }
+    }
+
+    // With no room for its triangles it says so, and writes nothing it
+    // should not.
+    RasterConfig config;
+    config.batchTriangles = 7;
+    Raster3D raster;
+    raster.BeginFrame(nullptr, kSize, kSize, kFormat, config);
+    raster.DrawMesh(mesh, &material, 1, Deki::Mat4::Ortho(-1, 1, -1, 1, -1, 1), Deki::Mat4::Identity());
+    EXPECT_TRUE(raster.Overflowed());
 }

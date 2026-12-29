@@ -1,5 +1,6 @@
 #include "Raster3D.h"
 #include "Math3D.h"
+#include "deki-rendering/Upscale.h"
 #include "deki-rendering/PixelFormat.h"
 
 #include <deki/LogSystem.h>
@@ -10,7 +11,9 @@
 #include <xtensa/config/core-isa.h>  // XCHAL_HAVE_FP_RECIP
 #endif
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <type_traits>
 #include <thread>
 
 #if defined(ESP_PLATFORM)
@@ -19,6 +22,9 @@
 #include "freertos/task.h"
 #endif
 
+#if defined(ESP32)
+#else
+#endif
 namespace Deki3D
 {
 namespace
@@ -240,12 +246,34 @@ enum class TexKind
     Flat,
     Palette,
     Palette888,
+    Palette888Blocked,
     RGB565,
     RGB565A8,
     RGB888,
     RGBA8888,
     ALPHA8
 };
+
+constexpr bool IsPalette888(TexKind kind)
+{
+    return kind == TexKind::Palette888 || kind == TexKind::Palette888Blocked;
+}
+
+/// The texel of a texture of kind `K` at `u`, `v` in 16.16.
+template <TexKind K>
+inline int TexelAt(int32_t u, int32_t v, int uMask, int vMask, int wShift)
+{
+    const int x = (u >> kUvFrac) & uMask;
+    const int y = (v >> kUvFrac) & vMask;
+    if constexpr (K == TexKind::Palette888Blocked)
+    {
+        return static_cast<int>(BlockedTexel(x, y, wShift));
+    }
+    else
+    {
+        return (y << wShift) + x;
+    }
+}
 
 /// Scales 8-bit channels by a shade each in 0..64, as Shade565RGB does for a
 /// 565 pixel.
@@ -283,7 +311,8 @@ inline void Shade8888RGB(uint32_t& rb, uint32_t& g, uint32_t sr, uint32_t sg, ui
 /// RGBA8888 texture FillSpan8888, and an RGB888 one with a flat, palette,
 /// RGB565 or RGB888 texture FillSpan888. With alphaTest, a texel whose
 /// alpha is below half is a hole.
-template <TexKind K, Deki::ColorFormat F>
+/// `Wide`: a word a pixel, as a tile's scratch keeps an RGB888 one.
+template <TexKind K, Deki::ColorFormat F, bool Wide = false>
 uint32_t FillSpan(const SpanArgs& a)
 {
     int32_t u = a.u, v = a.v, z = a.z;
@@ -297,9 +326,7 @@ uint32_t FillSpan(const SpanArgs& a)
             int texel = 0;
             if constexpr (K != TexKind::Flat)
             {
-                const int tu = (u >> kUvFrac) & a.uMask;
-                const int tv = (v >> kUvFrac) & a.vMask;
-                texel = (tv << a.wShift) + tu;
+                texel = TexelAt<K>(u, v, a.uMask, a.vMask, a.wShift);
             }
 
             uint8_t r = a.flatR, g = a.flatG, b = a.flatB, al = 255;
@@ -315,7 +342,7 @@ uint32_t FillSpan(const SpanArgs& a)
                     DekiPixel::UnpackRGB565(a.tex->palette[idx], r, g, b);
                 }
             }
-            else if constexpr (K == TexKind::Palette888)
+            else if constexpr (IsPalette888(K))
             {
                 const uint8_t idx = a.tex->pixels[texel];
                 if (a.alphaTest && idx == 0)
@@ -369,7 +396,15 @@ uint32_t FillSpan(const SpanArgs& a)
                 {
                     Shade8(r, g, b, a.shadeR, a.shadeG, a.shadeB);
                 }
-                DekiPixel::WriteDstPixel<F>(a.fbRow, static_cast<size_t>(x), r, g, b, 255);
+                if constexpr (Wide)
+                {
+                    reinterpret_cast<uint32_t*>(a.fbRow)[x] =
+                        static_cast<uint32_t>(r) | (static_cast<uint32_t>(g) << 8) | (static_cast<uint32_t>(b) << 16);
+                }
+                else
+                {
+                    DekiPixel::WriteDstPixel<F>(a.fbRow, static_cast<size_t>(x), r, g, b, 255);
+                }
             }
 
             if (write)
@@ -602,20 +637,37 @@ uint32_t FillSpan8888(const SpanArgs& a)
     return a.x1 >= a.x0 ? static_cast<uint32_t>(a.x1 - a.x0 + 1) - skipped : 0;
 }
 
+/// A 24-bit pixel, red in the low byte: three bytes, or a word of its own as
+/// a tile's scratch keeps it (TileTarget::pixelBytes).
+template <int Bytes>
+inline void StorePixel888(uint8_t* out, uint32_t color)
+{
+    if constexpr (Bytes == 4)
+    {
+        *reinterpret_cast<uint32_t*>(out) = color;
+    }
+    else
+    {
+        out[0] = static_cast<uint8_t>(color);
+        out[1] = static_cast<uint8_t>(color >> 8);
+        out[2] = static_cast<uint8_t>(color >> 16);
+    }
+}
+
 /// An RGB888 framebuffer (an HDMI screen's) with a flat, palette, RGB565 or
 /// RGB888 texture: FillSpan8888's loop for three bytes a pixel, and
 /// pixel-identical to the generic one. A pixel is kept as its red and blue
 /// (0x00BB00RR) and its green (0x0000GG00), red in the low byte, as they are
 /// in memory.
-template <TexKind K, int Shade, bool Cutout, bool Depth>
-uint32_t FillSpan888(const SpanArgs& a)
+template <TexKind K, int Shade, bool Cutout, bool Depth, int Bytes = 3>
+[[gnu::always_inline]] inline uint32_t FillSpan888(const SpanArgs& a)
 {
     uint16_t* const depthRow = a.depthRow;
     const bool depthTest = Depth || a.depthTest;
     const bool depthWrite = Depth || a.depthWrite;
     const uint8_t* const pixels = K != TexKind::Flat ? a.tex->pixels : nullptr;
     const uint16_t* const palette = K == TexKind::Palette ? a.tex->palette : nullptr;
-    const uint32_t* const palette888 = K == TexKind::Palette888 ? a.tex->palette888 : nullptr;
+    const uint32_t* const palette888 = IsPalette888(K) ? a.tex->palette888 : nullptr;
     const int uMask = a.uMask, vMask = a.vMask, wShift = a.wShift;
     const int32_t du = a.du, dv = a.dv, dz = a.dz;
     const uint32_t shadeR = a.shadeR, shadeG = a.shadeG, shadeB = a.shadeB;
@@ -639,10 +691,10 @@ uint32_t FillSpan888(const SpanArgs& a)
         flat = shaded((static_cast<uint32_t>(a.flatB) << 16) | a.flatR, static_cast<uint32_t>(a.flatG) << 8);
     }
     const int x1 = a.x1;
-    uint8_t* out = a.fbRow + static_cast<size_t>(a.x0) * 3;
+    uint8_t* out = a.fbRow + static_cast<size_t>(a.x0) * Bytes;
     int32_t u = a.u, v = a.v, z = a.z;
     uint32_t skipped = 0;
-    for (int x = a.x0; x <= x1; ++x, out += 3)
+    for (int x = a.x0; x <= x1; ++x, out += Bytes)
     {
         const int32_t depth = z >> kDepthFrac;
         if (depthTest && depth >= static_cast<int32_t>(depthRow[x]))
@@ -655,8 +707,8 @@ uint32_t FillSpan888(const SpanArgs& a)
             bool write = true;
             if constexpr (K != TexKind::Flat)
             {
-                const int texel = (((v >> kUvFrac) & vMask) << wShift) + ((u >> kUvFrac) & uMask);
-                if constexpr (K == TexKind::Palette888)
+                const int texel = TexelAt<K>(u, v, uMask, vMask, wShift);
+                if constexpr (IsPalette888(K))
                 {
                     const uint8_t idx = pixels[texel];
                     if (Cutout && idx == 0)
@@ -700,9 +752,7 @@ uint32_t FillSpan888(const SpanArgs& a)
             }
             if (write)
             {
-                out[0] = static_cast<uint8_t>(color);
-                out[1] = static_cast<uint8_t>(color >> 8);
-                out[2] = static_cast<uint8_t>(color >> 16);
+                StorePixel888<Bytes>(out, color);
                 if (depthWrite)
                 {
                     depthRow[x] = static_cast<uint16_t>(depth);
@@ -721,6 +771,22 @@ uint32_t FillSpan888(const SpanArgs& a)
         z += dz;
     }
     return a.x1 >= a.x0 ? static_cast<uint32_t>(a.x1 - a.x0 + 1) - skipped : 0;
+}
+
+/// The loops a palette texture on a 24-bit screen takes, in fast memory
+/// where a board has it (DEKI_FAST_ATTR, which a template cannot carry).
+template <TexKind K, bool Cutout>
+[[gnu::always_inline]] inline uint32_t FastSpan(const SpanArgs& a)
+{
+    return FillSpan888<K, 0, Cutout, true>(a);
+}
+DEKI_FAST_ATTR uint32_t FillBlocks888(const SpanArgs& a)
+{
+    return FastSpan<TexKind::Palette888Blocked, false>(a);
+}
+DEKI_FAST_ATTR uint32_t FillBlocksCut888(const SpanArgs& a)
+{
+    return FastSpan<TexKind::Palette888Blocked, true>(a);
 }
 
 /// The loop that fills a span, chosen once per triangle: its texture kind,
@@ -762,6 +828,13 @@ template <TexKind K, bool Cutout>
 SpanFn Span888For(const SpanArgs& a)
 {
     const bool depth = a.depthTest && a.depthWrite;
+    if constexpr (K == TexKind::Palette888Blocked)
+    {
+        if (depth && !a.lit)
+        {
+            return Cutout ? &FillBlocksCut888 : &FillBlocks888;
+        }
+    }
     if (!a.lit)
     {
         return depth ? &FillSpan888<K, 0, Cutout, true> : &FillSpan888<K, 0, Cutout, false>;
@@ -773,9 +846,47 @@ SpanFn Span888For(const SpanArgs& a)
     return depth ? &FillSpan888<K, 2, Cutout, true> : &FillSpan888<K, 2, Cutout, false>;
 }
 
+/// The same into a tile's scratch, a word a pixel.
 template <TexKind K>
-SpanFn SpanFor(Deki::ColorFormat format, const SpanArgs& a)
+SpanFn SpanWideFor(const SpanArgs& a)
 {
+    if constexpr (K == TexKind::RGB565A8 || K == TexKind::RGBA8888 || K == TexKind::ALPHA8)
+    {
+        return &FillSpan<K, Deki::ColorFormat::RGB888, true>;
+    }
+    else
+    {
+        constexpr bool kHoles = K != TexKind::Flat && K != TexKind::RGB888;
+        const bool depth = a.depthTest && a.depthWrite;
+        const int shade = !a.lit ? 0 : a.grey ? 1 : 2;
+        auto pick = [depth, shade](auto cutout) -> SpanFn
+        {
+            constexpr bool kCutout = decltype(cutout)::value;
+            switch (shade)
+            {
+                case 0: return depth ? &FillSpan888<K, 0, kCutout, true, 4> : &FillSpan888<K, 0, kCutout, false, 4>;
+                case 1: return depth ? &FillSpan888<K, 1, kCutout, true, 4> : &FillSpan888<K, 1, kCutout, false, 4>;
+                default: return depth ? &FillSpan888<K, 2, kCutout, true, 4> : &FillSpan888<K, 2, kCutout, false, 4>;
+            }
+        };
+        if constexpr (kHoles)
+        {
+            if (a.alphaTest)
+            {
+                return pick(std::true_type{});
+            }
+        }
+        return pick(std::false_type{});
+    }
+}
+
+template <TexKind K>
+SpanFn SpanFor(Deki::ColorFormat format, const SpanArgs& a, bool wide)
+{
+    if (wide)
+    {
+        return SpanWideFor<K>(a);
+    }
     if constexpr (K == TexKind::Flat || K == TexKind::Palette || K == TexKind::RGB565)
     {
         if (format == Deki::ColorFormat::RGB565)
@@ -794,7 +905,7 @@ SpanFn SpanFor(Deki::ColorFormat format, const SpanArgs& a)
             return Span888For<K, false>(a);
         }
     }
-    if constexpr (K == TexKind::Palette || K == TexKind::Palette888 || K == TexKind::RGB565)
+    if constexpr (K == TexKind::Palette || IsPalette888(K) || K == TexKind::RGB565)
     {
         if (format == Deki::ColorFormat::RGB888)
         {
@@ -818,20 +929,307 @@ SpanFn SpanFor(Deki::ColorFormat format, const SpanArgs& a)
     return nullptr;
 }
 
-SpanFn ChooseSpan(TexKind kind, Deki::ColorFormat format, const SpanArgs& a)
+/// `wide`: an RGB888 pixel is a word (TileTarget::pixelBytes).
+SpanFn ChooseSpan(TexKind kind, Deki::ColorFormat format, const SpanArgs& a, bool wide)
 {
     switch (kind)
     {
-        case TexKind::Flat: return SpanFor<TexKind::Flat>(format, a);
-        case TexKind::Palette: return SpanFor<TexKind::Palette>(format, a);
-        case TexKind::Palette888: return SpanFor<TexKind::Palette888>(format, a);
-        case TexKind::RGB565: return SpanFor<TexKind::RGB565>(format, a);
-        case TexKind::RGB565A8: return SpanFor<TexKind::RGB565A8>(format, a);
-        case TexKind::RGB888: return SpanFor<TexKind::RGB888>(format, a);
-        case TexKind::RGBA8888: return SpanFor<TexKind::RGBA8888>(format, a);
-        case TexKind::ALPHA8: return SpanFor<TexKind::ALPHA8>(format, a);
+        case TexKind::Flat: return SpanFor<TexKind::Flat>(format, a, wide);
+        case TexKind::Palette: return SpanFor<TexKind::Palette>(format, a, wide);
+        case TexKind::Palette888: return SpanFor<TexKind::Palette888>(format, a, wide);
+        case TexKind::Palette888Blocked: return SpanFor<TexKind::Palette888Blocked>(format, a, wide);
+        case TexKind::RGB565: return SpanFor<TexKind::RGB565>(format, a, wide);
+        case TexKind::RGB565A8: return SpanFor<TexKind::RGB565A8>(format, a, wide);
+        case TexKind::RGB888: return SpanFor<TexKind::RGB888>(format, a, wide);
+        case TexKind::RGBA8888: return SpanFor<TexKind::RGBA8888>(format, a, wide);
+        case TexKind::ALPHA8: return SpanFor<TexKind::ALPHA8>(format, a, wide);
     }
     return nullptr;
+}
+
+// A loop kept a function of its own: within a larger one its numbers do not
+// all stay in registers, which costs it more than the call.
+#if defined(__GNUC__)
+#define DEKI_OWN_LOOP __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define DEKI_OWN_LOOP __declspec(noinline)
+#else
+#define DEKI_OWN_LOOP
+#endif
+
+/// A triangle over a 24-bit palette texture in blocks, its texture and depth
+/// stepping evenly: what Raster3D::FillQuick draws a tile's part of. A row
+/// divides nothing and converts nothing: its ends are the last row's plus a
+/// step, and so are its values. Positions are pixels from the target's first;
+/// a checkerboard's pixel k of a row is at 2k + aside.
+struct QuickTriangle
+{
+    /// Rows between two corners' heights: where they begin and end, in 16.16,
+    /// so that the first and the last position inside are those rounded down.
+    struct Piece
+    {
+        int32_t leftX, leftStep, rightX, rightStep;
+        int rows;
+    };
+    Piece pieces[3];
+    int count;
+    // The one the next row is in
+    int piece;
+    // The first and last position drawn
+    int fromX, toX;
+    // Of the next row: the other of 0 and 1 a row on
+    int32_t aside;
+    // The next row's first pixel
+    uint8_t* colour;
+    ptrdiff_t colourStep;
+    uint16_t* depth;
+    ptrdiff_t depthStep;
+    // At the next row's position 0, a position on and a row down. Fixed
+    // point, turning over freely.
+    uint32_t z, zX, zY;
+    uint32_t u, v, uX, vX, uY, vY;
+    const Texture3D* tex;
+    // Pixels looked at
+    uint32_t covered;
+};
+
+/// Passes the rows that show nothing: those with no pixel's middle inside, or
+/// hidden by what was drawn before. False when that is all of them. `kShift`
+/// is 1 for a checkerboard.
+template <int kShift>
+DEKI_OWN_LOOP bool FindQuickRow(QuickTriangle& t)
+{
+    const int32_t first = t.fromX, last = t.toX;
+    const uint16_t* depth = t.depth;
+    const ptrdiff_t depthStep = t.depthStep;
+    const uint32_t zX = t.zX, zY = t.zY;
+    const int32_t dz = static_cast<int32_t>(zX << kShift);
+    uint32_t rowZ = t.z;
+    int32_t aside = t.aside;
+    uint32_t covered = 0;
+    int passed = 0;
+    bool found = false;
+    for (; t.piece < t.count; ++t.piece)
+    {
+        QuickTriangle::Piece& half = t.pieces[t.piece];
+        int32_t leftX = half.leftX, rightX = half.rightX;
+        const int32_t leftStep = half.leftStep, rightStep = half.rightStep;
+        int rows = half.rows;
+        for (; rows > 0; --rows)
+        {
+            int32_t from = leftX >> 16, to = rightX >> 16;
+            from = from < first ? first : from;
+            to = to > last ? last : to;
+            if constexpr (kShift != 0)
+            {
+                from = (from - aside + 1) >> 1;
+                to = (to - aside) >> 1;
+            }
+            if (from <= to)
+            {
+                int32_t z = static_cast<int32_t>(rowZ + zX * static_cast<uint32_t>((from << kShift) + aside));
+                const uint16_t* d = depth + from;
+                const uint16_t* const end = depth + to;
+                do
+                {
+                    if ((z >> kDepthFrac) < static_cast<int32_t>(*d))
+                    {
+                        found = true;
+                        break;
+                    }
+                    z += dz;
+                } while (++d <= end);
+                if (found)
+                {
+                    break;
+                }
+                covered += static_cast<uint32_t>(to - from + 1);
+            }
+            leftX += leftStep;
+            rightX += rightStep;
+            rowZ += zY;
+            depth += depthStep;
+            ++passed;
+            if constexpr (kShift != 0)
+            {
+                aside ^= 1;
+            }
+        }
+        half.leftX = leftX;
+        half.rightX = rightX;
+        half.rows = rows;
+        if (found)
+        {
+            break;
+        }
+    }
+    t.depth += depthStep * passed;
+    t.colour += t.colourStep * passed;
+    t.z = rowZ;
+    t.aside = aside;
+    t.covered += covered;
+    return found;
+}
+
+/// A texel's place in a texture in blocks, stepped as one number across and
+/// one down that lie in each other's gaps: across keeps bits 0 to 3 and from
+/// 7 up, down bits 4 to 6 and those past the width's, each above kFrac bits
+/// of its own fraction. A step has every bit of the other's set, so a carry
+/// runs through them; a mask then clears them. The two together, less the
+/// fraction, are where the texel is.
+struct BlockSteps
+{
+    static constexpr int kFrac = 11;
+    static constexpr uint32_t kFraction = (1u << kFrac) - 1;
+    uint32_t uKeep, vKeep;
+    // How far up down's higher bits begin
+    int vHigh;
+
+    explicit BlockSteps(const Texture3D& tex)
+    {
+        // A blocked texture is at least 16 by 8.
+        const uint32_t uTexels = static_cast<uint32_t>(tex.width - 1), vTexels = static_cast<uint32_t>(tex.height - 1);
+        vHigh = kFrac + 3 + tex.widthShift;
+        uKeep = kFraction | (15u << kFrac) | ((uTexels & ~15u) << (kFrac + 3));
+        vKeep = kFraction | (7u << (kFrac + 4)) | ((vTexels >> 3) << vHigh);
+    }
+    /// Out of 16.16.
+    uint32_t Across(uint32_t u) const
+    {
+        constexpr uint32_t kLow = (16u << kFrac) - 1;
+        return ((u >> (16 - kFrac)) & kLow) | ((u >> (13 - kFrac)) & uKeep & ~kLow);
+    }
+    uint32_t Down(uint32_t v) const
+    {
+        return ((v >> (16 - kFrac)) & kFraction) | ((v >> (12 - kFrac)) & (7u << (kFrac + 4))) |
+               (((v >> 19) << vHigh) & vKeep);
+    }
+};
+
+/// How FillQuickRows leaves a pixel: three bytes, a word of a tile's scratch
+/// (StorePixel888), or an ARGB8888 one.
+enum class QuickPixel
+{
+    Bytes,
+    Word,
+    Argb
+};
+
+/// Draws the rows left; the pixels written.
+template <QuickPixel P, int kShift>
+DEKI_OWN_LOOP uint32_t FillQuickRows(QuickTriangle& t)
+{
+    constexpr int kBytes = P == QuickPixel::Bytes ? 3 : 4;
+    const uint8_t* const pixels = t.tex->pixels;
+    const uint32_t* const palette = t.tex->palette888;
+    const BlockSteps steps(*t.tex);
+    const uint32_t uKeep = steps.uKeep, vKeep = steps.vKeep;
+    // Read out of `t` once: the compiler cannot tell that the pixels written
+    // are not it.
+    const uint32_t uX = t.uX, vX = t.vX, zX = t.zX, uY = t.uY, vY = t.vY, zY = t.zY;
+    const int32_t first = t.fromX, last = t.toX;
+    const ptrdiff_t colourStep = t.colourStep, depthStep = t.depthStep;
+    const uint32_t acrossStep = steps.Across(uX << kShift) | ~uKeep, downStep = steps.Down(vX << kShift) | ~vKeep;
+    const int32_t dz = static_cast<int32_t>(zX << kShift);
+    uint32_t rowU = t.u, rowV = t.v, rowZ = t.z;
+    uint8_t* colour = t.colour;
+    uint16_t* depth = t.depth;
+    int32_t aside = t.aside;
+    uint32_t written = 0, covered = 0;
+    for (int p = t.piece; p < t.count; ++p)
+    {
+        const QuickTriangle::Piece half = t.pieces[p];
+        int32_t leftX = half.leftX, rightX = half.rightX;
+        for (int rows = half.rows; rows > 0; --rows)
+        {
+            int32_t from = leftX >> 16, to = rightX >> 16;
+            leftX += half.leftStep;
+            rightX += half.rightStep;
+            from = from < first ? first : from;
+            to = to > last ? last : to;
+            if constexpr (kShift != 0)
+            {
+                from = (from - aside + 1) >> 1;
+                to = (to - aside) >> 1;
+            }
+            if (from <= to)
+            {
+                uint32_t at = static_cast<uint32_t>((from << kShift) + aside);
+                int32_t z = static_cast<int32_t>(rowZ + zX * at);
+                uint16_t* d = depth + from;
+                uint16_t* const end = depth + to + 1;
+                covered += static_cast<uint32_t>(to - from + 1);
+                do
+                {
+                    // Behind something: on to the first pixel that is not.
+                    if ((z >> kDepthFrac) >= static_cast<int32_t>(*d))
+                    {
+                        z += dz;
+                        ++d;
+                        continue;
+                    }
+                    from = static_cast<int32_t>(d - depth);
+                    at = static_cast<uint32_t>((from << kShift) + aside);
+                    uint32_t across = steps.Across(rowU + uX * at), down = steps.Down(rowV + vX * at);
+                    uint8_t* out = colour + static_cast<ptrdiff_t>(from) * kBytes;
+                    int32_t deep = z >> kDepthFrac;
+                    // A texel is read a pixel before it is needed, so that a
+                    // slow memory's answer is waited for while there is
+                    // something else to do. The one past a run's end is read
+                    // for nothing: any place in a texture is one of its own.
+                    uint32_t texel = pixels[(across | down) >> BlockSteps::kFrac];
+                    do
+                    {
+                        across = (across + acrossStep) & uKeep;
+                        down = (down + downStep) & vKeep;
+                        const uint32_t ahead = pixels[(across | down) >> BlockSteps::kFrac];
+                        *d = static_cast<uint16_t>(deep);
+                        z += dz;
+                        ++d;
+                        const uint32_t colour888 = palette[texel];
+                        texel = ahead;
+                        deep = z >> kDepthFrac;
+                        if constexpr (P == QuickPixel::Argb)
+                        {
+                            *reinterpret_cast<uint32_t*>(out) = 0xFF000000u | ((colour888 & 0xFFu) << 16) |
+                                                                (colour888 & 0xFF00u) | ((colour888 >> 16) & 0xFFu);
+                        }
+                        else
+                        {
+                            StorePixel888<kBytes>(out, colour888);
+                        }
+                        out += kBytes;
+                    } while (d != end && deep < static_cast<int32_t>(*d));
+                    written += static_cast<uint32_t>(d - depth) - static_cast<uint32_t>(from);
+                } while (d != end);
+            }
+            rowU += uY;
+            rowV += vY;
+            rowZ += zY;
+            colour += colourStep;
+            depth += depthStep;
+            if constexpr (kShift != 0)
+            {
+                aside ^= 1;
+            }
+        }
+    }
+    t.covered += covered;
+    return written;
+}
+
+/// The loop for where the pixels go.
+inline uint32_t DrawQuick(QuickTriangle& t, Deki::ColorFormat format, int pixelBytes, int shift)
+{
+    if (format == Deki::ColorFormat::ARGB8888)
+    {
+        return shift != 0 ? FillQuickRows<QuickPixel::Argb, 1>(t) : FillQuickRows<QuickPixel::Argb, 0>(t);
+    }
+    if (pixelBytes == 4)
+    {
+        return shift != 0 ? FillQuickRows<QuickPixel::Word, 1>(t) : FillQuickRows<QuickPixel::Word, 0>(t);
+    }
+    return FillQuickRows<QuickPixel::Bytes, 0>(t);
 }
 
 /// num / den rounded down, for num >= 0 and den > 0, where only answers up to
@@ -918,7 +1316,7 @@ TexKind KindOfTexture(const Texture3D* tex)
     }
     if (tex->palette888)
     {
-        return TexKind::Palette888;
+        return tex->blocked ? TexKind::Palette888Blocked : TexKind::Palette888;
     }
     if (tex->palette)
     {
@@ -986,8 +1384,22 @@ void Raster3D::BeginFrame(uint8_t* buffer, int32_t width, int32_t height, Deki::
         }
     }
 
+    // The triangles are placed for it, so it holds for the whole frame: not
+    // where a batch may be filled on the way, whose depth is the frame's.
+    if (m_Config.pixels == Mesh3DPixels::Quarter && (m_Buffer || !DekiRendering::CanUpscale(m_Format)))
+    {
+        m_Config.pixels = Mesh3DPixels::Half;
+    }
+    m_Shrink = m_Config.pixels == Mesh3DPixels::Quarter ? 1 : 0;
+    if (m_Shrink != 0)
+    {
+        m_Config.tileSize += m_Config.tileSize & 1;
+        m_Config.tileWidth += m_Config.tileWidth & 1;
+    }
+
     const int tile = m_Config.tileSize;
-    m_TilesX = (width + tile - 1) / tile;
+    m_TileWidth = m_Config.tileWidth > 0 && SamplesNow() == 1 ? std::max(m_Config.tileWidth, 8) : tile;
+    m_TilesX = (width + m_TileWidth - 1) / m_TileWidth;
     m_TilesY = (height + tile - 1) / tile;
 
     // Keep the capacity the last frame grew into. Reassigning would free and
@@ -1029,28 +1441,29 @@ void Raster3D::BeginFrame(uint8_t* buffer, int32_t width, int32_t height, Deki::
         m_Config.threadCount = RasterConfig::kMaxThreads;
     }
     const int threads = m_Config.threadCount < 1 ? 1 : m_Config.threadCount;
-    const size_t depthCells = static_cast<size_t>(tile) * tile;
-    if (static_cast<int>(m_TileDepth.size()) != threads)
-    {
-        m_TileDepth.assign(static_cast<size_t>(threads), {});
-    }
-    for (std::vector<uint16_t>& buffer : m_TileDepth)
-    {
-        if (buffer.size() != depthCells)
-        {
-            buffer.resize(depthCells);
-        }
-    }
-    // Its tiles of colour, where a pixel takes several samples.
+    const size_t depthCells = static_cast<size_t>(m_TileWidth) * tile;
+    // Its tiles of colour, where a pixel takes several samples or not all of
+    // them are drawn.
     const int samples = SamplesNow();
-    const size_t colourBytes = samples > 1 ? depthCells * m_BytesPerPixel * static_cast<size_t>(samples) : 0;
-    m_TileColour.resize(static_cast<size_t>(threads));
-    for (std::vector<uint8_t>& colour : m_TileColour)
+    size_t depthBytes = depthCells * sizeof(uint16_t);
+    size_t colourBytes = samples > 1 ? depthCells * m_BytesPerPixel * static_cast<size_t>(samples) : 0;
+    if (PixelsNow() != Mesh3DPixels::All)
     {
-        if (colour.size() < colourBytes)
-        {
-            colour.resize(colourBytes);
-        }
+        const size_t cells = static_cast<size_t>(DekiRendering::HalfColumns(m_TileWidth)) * DekiRendering::HalfRows(tile);
+        depthBytes = std::max(depthBytes, cells * sizeof(uint16_t));
+        colourBytes = cells * DekiRendering::HeldBytes(m_Format) +
+                      DekiRendering::UpscaleWords(m_TileWidth, m_Format) * sizeof(uint32_t);
+    }
+    m_TileDepth.resize(static_cast<size_t>(threads));
+    m_TileColour.resize(static_cast<size_t>(threads));
+    // The large ones first, while fast memory still has a block for each.
+    for (TileScratch& colour : m_TileColour)
+    {
+        colour.Hold(colourBytes);
+    }
+    for (int i = 0; i < threads; ++i)
+    {
+        m_TileDepth[static_cast<size_t>(i)].Hold(depthBytes);
     }
     // And one geometry lane per thread, each with its own vertex cache.
     if (static_cast<int>(m_Lanes.size()) != threads)
@@ -1113,6 +1526,23 @@ void Raster3D::DrawMesh(const Mesh3D& mesh, const Material3D* materials, uint16_
 
     PickLights(mesh, model);
 
+    // The eye in the mesh's own space: the point that projects to no x, y or
+    // w. A triangle's corners p0, p1 and p2 turn the way it is seen from there
+    // whichever of them are behind it.
+    Deki::Vector3 eye;
+    float eyeScale;
+    {
+        const auto& m = mvp.m;
+        auto minor = [&m](int a, int b, int c)
+        {
+            return m[a][0] * (m[b][1] * m[c][3] - m[c][1] * m[b][3]) - m[b][0] * (m[a][1] * m[c][3] - m[c][1] * m[a][3]) +
+                   m[c][0] * (m[a][1] * m[b][3] - m[b][1] * m[a][3]);
+        };
+        eye = Deki::Vector3(-minor(1, 2, 3), minor(0, 2, 3), -minor(0, 1, 3));
+        eyeScale = minor(0, 1, 2);
+    }
+    m_PartsInView.clear();
+    uint32_t total = 0;
     for (uint16_t s = 0; s < mesh.submeshCount; ++s)
     {
         const Submesh3D& sub = mesh.submeshes[s];
@@ -1136,7 +1566,7 @@ void Raster3D::DrawMesh(const Mesh3D& mesh, const Material3D* materials, uint16_
         // caller's material may be gone.
         if (m_Materials.size() >= 0xFFFFu)
         {
-            return;
+            break;
         }
         const uint16_t materialIndex = static_cast<uint16_t>(m_Materials.size());
         m_Materials.push_back((materials && sub.materialIndex < materialCount) ? materials[sub.materialIndex]
@@ -1156,35 +1586,86 @@ void Raster3D::DrawMesh(const Mesh3D& mesh, const Material3D* materials, uint16_
         part.shading = material.shading;
         part.cullBack = m_Config.backfaceCull && !material.doubleSided;
         part.vertexLit = material.shading == ShadingModel::VertexLit && mesh.layout.HasNormals();
+        part.joins = m_Config.linearError > 0.0f && TakesQuick(material, m_Config, m_Format);
+        // Each sample moves it, by less than what is worked out can.
+        part.prepares = part.joins && SamplesNow() == 1;
+        part.eye = eye;
+        part.eyeScale = eyeScale;
 
-        // Shared out between the threads where there are several and the
-        // part is large enough to be worth waking them, in pieces that fit
-        // the batch: a triangle makes at most two once near-clipped, so a
-        // piece of half the batch's room never fills it, and the batch fills
-        // where it would have on one thread. The rest, and a frame whose
-        // batch is nearly full, go triangle by triangle, as on one thread.
-        // The same triangles reach the same tiles in the same order either
-        // way, so the picture does not depend on the threads.
-        for (GeometryLane& lane : m_Lanes)
+        m_PartsInView.push_back({ part, triangles });
+        total += triangles;
+    }
+
+    // Shared out between the threads where there are several and the mesh is
+    // large enough to be worth waking them, its parts together, as many are
+    // too small on their own, and in pieces that fit the batch: a triangle
+    // makes at most two once near-clipped, so a piece of half the batch's
+    // room never fills it, and the batch fills where it would have on one
+    // thread. The rest, and a frame whose batch is nearly full, go triangle
+    // by triangle, as on one thread. The same triangles reach the same tiles
+    // in the same order either way, so the picture does not depend on the
+    // threads.
+    for (GeometryLane& lane : m_Lanes)
+    {
+        lane.EmptyCache();
+    }
+    size_t at = 0;
+    uint32_t done = 0;
+    while (at < m_PartsInView.size())
+    {
+        const size_t batch = static_cast<size_t>(m_Config.batchTriangles);
+        const size_t room = batch - std::min(m_BatchCount, batch);
+        const uint32_t piece = static_cast<uint32_t>(std::min<size_t>(total, room / 2));
+        if (m_Lanes.size() > 1 && !m_Workers.empty() && !m_FrameFull && piece >= kParallelTriangles)
         {
-            lane.EmptyCache();
-        }
-        uint32_t done = 0;
-        while (done < triangles)
-        {
-            const uint32_t left = triangles - done;
-            const size_t batch = static_cast<size_t>(m_Config.batchTriangles);
-            const size_t room = batch - std::min(m_BatchCount, batch);
-            const uint32_t piece = static_cast<uint32_t>(std::min<size_t>(left, room / 2));
-            if (m_Lanes.size() > 1 && !m_Workers.empty() && !m_FrameFull && piece >= kParallelTriangles &&
-                ShadeInLanes(part, done, piece))
+            // Blocks of a part each, of an even number of triangles but for
+            // its last: two that make one flat face stay together.
+            const uint32_t lanes = static_cast<uint32_t>(m_Lanes.size());
+            const uint32_t each = std::clamp<uint32_t>((piece / (lanes * kBlocksPerLane) + 1) & ~1u, 32, kGeometryBlock);
+            const size_t atBefore = at;
+            const uint32_t doneBefore = done;
+            m_ShadeBlocks.clear();
+            uint32_t taken = 0;
+            while (taken < piece && at < m_PartsInView.size())
             {
-                done += piece;
+                const uint32_t left = m_PartsInView[at].triangles - done;
+                uint32_t count = std::min(left, each);
+                if (count > piece - taken)
+                {
+                    count = (piece - taken) & ~1u;
+                    if (count == 0)
+                    {
+                        break;
+                    }
+                }
+                if (count > 0)
+                {
+                    m_ShadeBlocks.push_back({ static_cast<uint32_t>(at), done, done + count, 0, 0 });
+                }
+                taken += count;
+                done += count;
+                if (done == m_PartsInView[at].triangles)
+                {
+                    ++at;
+                    done = 0;
+                }
+            }
+            if (ShadeInLanes())
+            {
+                total -= taken;
                 continue;
             }
-            const uint32_t step = std::min(left, kParallelTriangles);
-            ShadeTriangles(part, done, done + step, m_Lanes[0]);
-            done += step;
+            at = atBefore;
+            done = doneBefore;
+        }
+        const uint32_t step = std::min(m_PartsInView[at].triangles - done, kParallelTriangles);
+        ShadeTriangles(m_PartsInView[at].part, done, done + step, m_Lanes[0]);
+        done += step;
+        total -= step;
+        if (done == m_PartsInView[at].triangles)
+        {
+            ++at;
+            done = 0;
         }
     }
 }
@@ -1197,6 +1678,45 @@ void Raster3D::GeometryLane::EmptyCache()
     }
 }
 
+inline const Raster3D::CachedVertex& Raster3D::Corner(const MeshPart& part, uint32_t index, GeometryLane& lane) const
+{
+    CachedVertex& cached = lane.cache.data()[index & (kVertexCacheSize - 1)];
+    if (cached.index == index)
+    {
+        return cached;
+    }
+    const VertexLayout& layout = part.mesh->layout;
+    const void* vtx = part.mesh->VertexAt(index);
+    cached.index = index;
+    cached.lit = false;
+    cached.position = ReadVec3(vtx, layout.positionOffset);
+    ClipVertex& cv = cached.clip;
+    float w = 1.0f;
+    const Deki::Vector3 clip = Deki3D::TransformPoint(*part.mvp, cached.position, w);
+    cv.x = clip.x;
+    cv.y = clip.y;
+    cv.z = clip.z;
+    cv.w = w;
+    if (layout.HasUVs())
+    {
+        ReadUV(vtx, layout.uvOffset, cv.u, cv.v);
+    }
+    else
+    {
+        cv.u = cv.v = 0.0f;
+    }
+    cv.color = layout.HasColors() ? ReadColor(vtx, layout.colorOffset) : 0xFFFFFFFFu;
+    cv.lightR = cv.lightG = cv.lightB = 1.0f;
+    if (layout.HasNormals())
+    {
+        cached.normal = ReadVec3(vtx, layout.normalOffset);
+    }
+    // As EmitTriangle's clip decides it
+    cached.inFront = cv.z + cv.w >= 0.0f;
+    cached.screen = Project(cv);
+    return cached;
+}
+
 void Raster3D::ShadeTriangles(const MeshPart& part, uint32_t first, uint32_t end, GeometryLane& lane)
 {
     const Mesh3D& mesh = *part.mesh;
@@ -1206,51 +1726,34 @@ void Raster3D::ShadeTriangles(const MeshPart& part, uint32_t first, uint32_t end
     const Deki::Mat4& model = *part.model;
     const Deki::Vector3 ambient = part.ambient;
     const Deki::Vector3 ambientGround = part.ambientGround;
-    const uint16_t materialIndex = part.materialIndex;
     const ShadingModel shading = part.shading;
     const bool cullBack = part.cullBack;
     const bool vertexLit = part.vertexLit;
-    CachedVertex* const cache = lane.cache.data();
-
     const uint32_t endIndex = part.firstIndex + end * 3;
     for (uint32_t i = part.firstIndex + first * 3; i < endIndex; i += 3)
     {
+        const uint32_t indices[3] = { mesh.IndexAt(i), mesh.IndexAt(i + 1), mesh.IndexAt(i + 2) };
+        // Facing away, told from where its corners are in the mesh before any
+        // is projected: nearly half of a closed shape's triangles. One seen
+        // almost edge on is left to its projected corners below.
+        if (cullBack)
+        {
+            const Deki::Vector3 p0 = ReadVec3(mesh.VertexAt(indices[0]), layout.positionOffset);
+            const Deki::Vector3 a = ReadVec3(mesh.VertexAt(indices[1]), layout.positionOffset) - p0;
+            const Deki::Vector3 b = ReadVec3(mesh.VertexAt(indices[2]), layout.positionOffset) - p0;
+            const float x = (a.y * b.z - a.z * b.y) * (part.eye.x - part.eyeScale * p0.x);
+            const float y = (a.z * b.x - a.x * b.z) * (part.eye.y - part.eyeScale * p0.y);
+            const float z = (a.x * b.y - a.y * b.x) * (part.eye.z - part.eyeScale * p0.z);
+            constexpr float kSure = 1.0e-4f;
+            if (x + y + z > (std::fabs(x) + std::fabs(y) + std::fabs(z)) * kSure)
+            {
+                continue;
+            }
+        }
         CachedVertex* corner[3];
         for (int k = 0; k < 3; ++k)
         {
-            const uint32_t index = mesh.IndexAt(i + k);
-            CachedVertex& cached = cache[index & (kVertexCacheSize - 1)];
-            if (cached.index != index)
-            {
-                const void* vtx = mesh.VertexAt(index);
-                cached.index = index;
-                cached.lit = false;
-                cached.position = ReadVec3(vtx, layout.positionOffset);
-                ClipVertex& cv = cached.clip;
-                float w = 1.0f;
-                const Deki::Vector3 clip = Deki3D::TransformPoint(mvp, cached.position, w);
-                cv.x = clip.x;
-                cv.y = clip.y;
-                cv.z = clip.z;
-                cv.w = w;
-                if (layout.HasUVs())
-                {
-                    ReadUV(vtx, layout.uvOffset, cv.u, cv.v);
-                }
-                else
-                {
-                    cv.u = cv.v = 0.0f;
-                }
-                cv.color = layout.HasColors() ? ReadColor(vtx, layout.colorOffset) : 0xFFFFFFFFu;
-                cv.lightR = cv.lightG = cv.lightB = 1.0f;
-                if (layout.HasNormals())
-                {
-                    cached.normal = ReadVec3(vtx, layout.normalOffset);
-                }
-                cached.inFront = cv.z + cv.w >= 0.0f;  // as EmitTriangle's clip decides it
-                cached.screen = Project(cv);
-            }
-            corner[k] = &cached;
+            corner[k] = const_cast<CachedVertex*>(&Corner(part, indices[k], lane));
         }
         const ClipVertex& c0 = corner[0]->clip;
         const ClipVertex& c1 = corner[1]->clip;
@@ -1306,7 +1809,7 @@ void Raster3D::ShadeTriangles(const MeshPart& part, uint32_t first, uint32_t end
                 v->clip.lightB = light.z;
                 v->lit = true;
             }
-            EmitCorners(corner, c0, c1, c2, materialIndex, lane);
+            EmitCorners(corner, c0, c1, c2, part, indices, nullptr, lane);
         }
         else if (shading == ShadingModel::Flat)
         {
@@ -1332,11 +1835,22 @@ void Raster3D::ShadeTriangles(const MeshPart& part, uint32_t first, uint32_t end
                 v.lightG = light.y;
                 v.lightB = light.z;
             }
-            EmitCorners(corner, cv[0], cv[1], cv[2], materialIndex, lane);
+            EmitCorners(corner, cv[0], cv[1], cv[2], part, indices, nullptr, lane);
         }
         else
         {
-            EmitCorners(corner, c0, c1, c2, materialIndex, lane);
+            uint32_t next[3];
+            const bool pair = part.joins && i + 3 < endIndex;
+            if (pair)
+            {
+                next[0] = mesh.IndexAt(i + 3);
+                next[1] = mesh.IndexAt(i + 4);
+                next[2] = mesh.IndexAt(i + 5);
+            }
+            if (EmitCorners(corner, c0, c1, c2, part, indices, pair ? next : nullptr, lane))
+            {
+                i += 3;
+            }
         }
     }
 }
@@ -1379,26 +1893,150 @@ void Raster3D::PickLights(const Mesh3D& mesh, const Deki::Mat4& model)
     }
 }
 
-void Raster3D::EmitCorners(const CachedVertex* const corner[3], const ClipVertex& a, const ClipVertex& b,
-                           const ClipVertex& c, uint16_t materialIndex, GeometryLane& lane)
+bool Raster3D::EmitCorners(const CachedVertex* const corner[3], const ClipVertex& a, const ClipVertex& b,
+                           const ClipVertex& c, const MeshPart& part, const uint32_t indices[3],
+                           const uint32_t* next, GeometryLane& lane)
 {
+    const uint16_t materialIndex = part.materialIndex;
     if (!corner[0]->inFront || !corner[1]->inFront || !corner[2]->inFront)
     {
         EmitTriangle(a, b, c, materialIndex, lane);
-        return;
+        return false;
     }
     // What the clip would pass through unchanged, projected once per vertex.
-    const ClipVertex* clip[3] = { &a, &b, &c };
-    ScreenVertex sv[3];
+    const Material3D& material = m_Materials[materialIndex];
+    const ScreenVertex& s0 = corner[0]->screen;
+    const ScreenVertex& s1 = corner[1]->screen;
+    const ScreenVertex& s2 = corner[2]->screen;
+    // Which way it turns and what is dropped: BinFan's rules.
+    const float area2 = (s1.x - s0.x) * (s2.y - s0.y) - (s2.x - s0.x) * (s1.y - s0.y);
+    if (area2 == 0.0f || (area2 > 0.0f && m_Config.backfaceCull && !material.doubleSided))
+    {
+        return false;
+    }
+    const int second = area2 < 0.0f ? 2 : 1, third = 3 - second;
+    RasterTri tri;
+    float u[3], v[3];
+    const int order[3] = { 0, second, third };
     for (int k = 0; k < 3; ++k)
     {
-        sv[k] = corner[k]->screen;
-        sv[k].color = clip[k]->color;
-        sv[k].lightR = clip[k]->lightR;
-        sv[k].lightG = clip[k]->lightG;
-        sv[k].lightB = clip[k]->lightB;
+        const CachedVertex& from = *corner[order[k]];
+        const ScreenVertex& sv = from.screen;
+        tri.v[k] = TriVertex{ sv.x, sv.y, sv.invW, sv.z, sv.uOverW, sv.vOverW };
+        u[k] = from.clip.u;
+        v[k] = from.clip.v;
     }
-    BinFan(sv, 3, materialIndex, lane);
+    tri.color = a.color;
+    tri.lightR = a.lightR;
+    tri.lightG = a.lightG;
+    tri.lightB = a.lightB;
+    tri.materialIndex = materialIndex;
+    tri.linear = false;
+    MakeLinear(tri, material, u, v);
+    if (next && tri.linear)
+    {
+        const CachedVertex* const turned[3] = { corner[0], corner[second], corner[third] };
+        const uint32_t own[3] = { indices[0], indices[second], indices[third] };
+        if (Join(tri, turned, own, part, next, lane))
+        {
+            Keep(tri, lane, part.prepares);
+            return true;
+        }
+    }
+    Keep(tri, lane, part.prepares);
+    return false;
+}
+
+bool Raster3D::Join(RasterTri& tri, const CachedVertex* const corner[3], const uint32_t indices[3],
+                    const MeshPart& part, const uint32_t next[3], GeometryLane& lane)
+{
+    // Which corner of each is not the other's.
+    auto apart = [](const uint32_t* a, const uint32_t* b)
+    {
+        int only = -1;
+        for (int i = 0; i < 3; ++i)
+        {
+            if (a[i] != b[0] && a[i] != b[1] && a[i] != b[2])
+            {
+                only = only < 0 ? i : 3;
+            }
+        }
+        return only;
+    };
+    const int mine = apart(indices, next), its = apart(next, indices);
+    if (mine < 0 || mine > 2 || its < 0 || its > 2)
+    {
+        return false;
+    }
+    // Around the same way: the shared edge the other way around.
+    const int one = (mine + 1) % 3, two = (mine + 2) % 3;
+    const uint32_t before = next[(its + 2) % 3], after = next[(its + 1) % 3];
+    const bool flipped = indices[one] == after;
+    if (!(flipped ? indices[two] == before : indices[one] == before && indices[two] == after))
+    {
+        return false;
+    }
+    // Reading the vertex may put it over a corner of this one in the cache:
+    // what is needed of them is in `tri`.
+    const uint32_t color = corner[0]->clip.color;
+    const CachedVertex& other = Corner(part, next[its], lane);
+    if (!other.inFront || other.clip.color != color)
+    {
+        return false;
+    }
+    const TriVertex a = tri.v[mine], b = tri.v[one], c = tri.v[two];
+    const float x = other.screen.x, y = other.screen.y;
+    // Every corner turns the same way.
+    auto turn = [](float x0, float y0, float x1, float y1, float x2, float y2)
+    { return (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0); };
+    const float area = turn(a.x, a.y, b.x, b.y, c.x, c.y);
+    if (!(area > 0.0f) || !(turn(b.x, b.y, x, y, c.x, c.y) > 0.0f) || !(turn(a.x, a.y, b.x, b.y, x, y) > 0.0f) ||
+        !(turn(a.x, a.y, x, y, c.x, c.y) > 0.0f))
+    {
+        return false;
+    }
+    // In one plane, its texture too: what the first says is there, there.
+    const float over = Reciprocal(area);
+    const float toB = turn(a.x, a.y, x, y, c.x, c.y) * over, toC = turn(a.x, a.y, b.x, b.y, x, y) * over;
+    auto off = [toB, toC](float at0, float at1, float at2, float is)
+    { return std::fabs(at0 + (at1 - at0) * toB + (at2 - at0) * toC - is); };
+    const Texture3D& tex = *m_Materials[tri.materialIndex].texture;
+    constexpr float kFlat = 1.0e-4f;
+    if (off(a.z, b.z, c.z, other.screen.z) > kFlat ||
+        off(a.uOverW, b.uOverW, c.uOverW, other.clip.u) * tex.width > m_Config.linearError ||
+        off(a.vOverW, b.vOverW, c.vOverW, other.clip.v) * tex.height > m_Config.linearError)
+    {
+        return false;
+    }
+    tri.v[0] = a;
+    tri.v[1] = b;
+    tri.v[2] = c;
+    tri.x3 = x;
+    tri.y3 = y;
+    tri.four = true;
+    return true;
+}
+
+void Raster3D::Keep(RasterTri& tri, GeometryLane& lane, bool prepare)
+{
+    if (!lane.staging)
+    {
+        ++m_Stats.trianglesClipped;
+        Bin(tri, prepare);
+        return;
+    }
+    // Into the lane's reserved room, for ShadeInLanes to bin in order.
+    ++lane.trianglesClipped;
+    TileRect rect;
+    if (TilesOf(tri, rect))
+    {
+        if (prepare && tri.linear)
+        {
+            Prepare(tri);
+        }
+        lane.tris.PushReserved(tri);
+        lane.rects.PushReserved(rect);
+    }
 }
 
 void Raster3D::EmitTriangle(const ClipVertex& a, const ClipVertex& b, const ClipVertex& c, uint16_t materialIndex,
@@ -1455,8 +2093,9 @@ void Raster3D::EmitTriangle(const ClipVertex& a, const ClipVertex& b, const Clip
 
 Raster3D::ScreenVertex Raster3D::Project(const ClipVertex& c) const
 {
-    const float halfW = static_cast<float>(m_Width) * 0.5f;
-    const float halfH = static_cast<float>(m_Height) * 0.5f;
+    const float half = m_Shrink != 0 ? 0.25f : 0.5f;
+    const float halfW = static_cast<float>(m_Width) * half;
+    const float halfH = static_cast<float>(m_Height) * half;
     ScreenVertex sv;
     const float invW = (c.w != 0.0f) ? 1.0f / c.w : 0.0f;
     sv.invW = invW;
@@ -1505,6 +2144,7 @@ void Raster3D::BinFan(ScreenVertex* sv, int count, uint16_t materialIndex, Geome
         tri.lightG = sv[0].lightG;
         tri.lightB = sv[0].lightB;
         tri.materialIndex = materialIndex;
+        tri.linear = false;
 
         const float area2 = (tri.v[1].x - tri.v[0].x) * (tri.v[2].y - tri.v[0].y) -
                             (tri.v[2].x - tri.v[0].x) * (tri.v[1].y - tri.v[0].y);
@@ -1529,20 +2169,51 @@ void Raster3D::BinFan(ScreenVertex* sv, int count, uint16_t materialIndex, Geome
             std::swap(tri.v[1], tri.v[2]);
         }
 
-        if (!lane.staging)
+        MakeLinear(tri, material);
+        Keep(tri, lane);
+    }
+}
+
+void Raster3D::MakeLinear(RasterTri& tri, const Material3D& material, const float* ownU, const float* ownV) const
+{
+    if (m_Config.linearError <= 0.0f || !m_Config.perspectiveCorrect || !material.texture)
+    {
+        return;
+    }
+    const TriVertex* const v = tri.v;
+    const float low = std::min(v[0].invW, std::min(v[1].invW, v[2].invW));
+    const float high = std::max(v[0].invW, std::max(v[1].invW, v[2].invW));
+    // Stepped evenly, a texture is off by the most halfway along an edge: by
+    // about a quarter of the edge times how much nearer one end is.
+    if (!(low > 0.0f) || high > low * 2.0f)
+    {
+        return;
+    }
+    float u[3], uv[3];
+    for (int k = 0; k < 3; ++k)
+    {
+        if (ownU)
         {
-            ++m_Stats.trianglesClipped;
-            Bin(tri);
+            u[k] = ownU[k];
+            uv[k] = ownV[k];
             continue;
         }
-        // Into the lane's reserved room, for ShadeInLanes to bin in order.
-        ++lane.trianglesClipped;
-        TileRect rect;
-        if (TilesOf(tri, rect))
-        {
-            lane.tris.PushReserved(tri);
-            lane.rects.PushReserved(rect);
-        }
+        const float w = Reciprocal(v[k].invW);
+        u[k] = v[k].uOverW * w;
+        uv[k] = v[k].vOverW * w;
+    }
+    const float acrossU = std::max(u[0], std::max(u[1], u[2])) - std::min(u[0], std::min(u[1], u[2]));
+    const float acrossV = std::max(uv[0], std::max(uv[1], uv[2])) - std::min(uv[0], std::min(uv[1], uv[2]));
+    const float across = std::max(acrossU * material.texture->width, acrossV * material.texture->height);
+    if ((high - low) * across * 0.25f > m_Config.linearError * low)
+    {
+        return;
+    }
+    tri.linear = true;
+    for (int k = 0; k < 3; ++k)
+    {
+        tri.v[k].uOverW = u[k];
+        tri.v[k].vOverW = uv[k];
     }
 }
 
@@ -1557,20 +2228,33 @@ bool Raster3D::TilesOf(const RasterTri& tri, TileRect& rect) const
         minYf = std::min(minYf, tri.v[i].y);
         maxYf = std::max(maxYf, tri.v[i].y);
     }
+    if (tri.four)
+    {
+        minXf = std::min(minXf, tri.x3);
+        maxXf = std::max(maxXf, tri.x3);
+        minYf = std::min(minYf, tri.y3);
+        maxYf = std::max(maxYf, tri.y3);
+    }
 
     // A sample moves the triangle by less than half a pixel.
-    const float around = m_Config.softwareSamples > 1 ? 0.5f : 0.0f;
+    // Where not all are drawn, a tile draws the pixels just around it too,
+    // which its outermost ones are smoothed with.
+    const float around = m_Config.pixels == Mesh3DPixels::Half ? 2.0f
+                         : m_Shrink != 0                       ? 1.0f
+                         : m_Config.softwareSamples > 1        ? 0.5f
+                                                               : 0.0f;
     const int minX = std::max(0, FloorToInt(minXf - around));
     const int minY = std::max(0, FloorToInt(minYf - around));
-    const int maxX = std::min(static_cast<int>(m_Width) - 1, CeilToInt(maxXf + around));
-    const int maxY = std::min(static_cast<int>(m_Height) - 1, CeilToInt(maxYf + around));
+    const int maxX = std::min(static_cast<int>(m_Width + m_Shrink) >> m_Shrink, CeilToInt(maxXf + around) + 1) - 1;
+    const int maxY = std::min(static_cast<int>(m_Height + m_Shrink) >> m_Shrink, CeilToInt(maxYf + around) + 1) - 1;
     if (minX > maxX || minY > maxY)
     {
         return false;
     }
-    const int tile = m_Config.tileSize;
-    rect.x0 = static_cast<int16_t>(minX / tile);
-    rect.x1 = static_cast<int16_t>(maxX / tile);
+    const int tile = m_Config.tileSize >> m_Shrink;
+    const int across = m_TileWidth >> m_Shrink;
+    rect.x0 = static_cast<int16_t>(minX / across);
+    rect.x1 = static_cast<int16_t>(maxX / across);
     rect.y0 = static_cast<int16_t>(minY / tile);
     rect.y1 = static_cast<int16_t>(maxY / tile);
     return true;
@@ -1617,7 +2301,7 @@ void Raster3D::PushEntries(uint32_t entry, const TileRect& rect)
     }
 }
 
-void Raster3D::Bin(const RasterTri& tri)
+void Raster3D::Bin(RasterTri& tri, bool prepare)
 {
     TileRect rect;
     if (!TilesOf(tri, rect))
@@ -1631,6 +2315,10 @@ void Raster3D::Bin(const RasterTri& tri)
     }
     RegionArray<RasterTri>& tris = m_Lanes[0].tris;
     const size_t index = tris.Size();
+    if (prepare && tri.linear)
+    {
+        Prepare(tri);
+    }
     tris.PushReserved(tri);
     PushEntries(Entry(0, index), rect);
 }
@@ -1647,28 +2335,25 @@ void Raster3D::BinStaged(int lane, size_t index)
     PushEntries(Entry(lane, index), rect);
 }
 
-bool Raster3D::ShadeInLanes(const MeshPart& part, uint32_t first, uint32_t count)
+bool Raster3D::ShadeInLanes()
 {
     // Every lane's room first, here: the lanes must not allocate (the
     // allocator's bookkeeping is the calling thread's), and a triangle makes
     // at most two.
-    const uint32_t lanes = static_cast<uint32_t>(m_Lanes.size());
-    const uint32_t block = std::min(kGeometryBlock, (count + lanes - 1) / lanes);
-    const uint32_t blocks = (count + block - 1) / block;
-    for (uint32_t l = 0; l < lanes; ++l)
+    const size_t lanes = m_Lanes.size(), blocks = m_ShadeBlocks.size();
+    for (size_t l = 0; l < lanes; ++l)
     {
         GeometryLane& lane = m_Lanes[l];
-        const uint32_t own = blocks > l ? (blocks - l + lanes - 1) / lanes : 0;
-        const size_t most = static_cast<size_t>(own) * block * 2;
+        size_t most = 0;
+        for (size_t b = l; b < blocks; b += lanes)
+        {
+            most += static_cast<size_t>(m_ShadeBlocks[b].end - m_ShadeBlocks[b].first) * 2;
+        }
         lane.rects.Clear();
         if (!lane.tris.Reserve(lane.tris.Size() + most) || !lane.rects.Reserve(most))
         {
             return false;
         }
-    }
-    if (m_BlockEnds.size() < blocks)
-    {
-        m_BlockEnds.resize(blocks);
     }
     for (GeometryLane& lane : m_Lanes)
     {
@@ -1676,21 +2361,14 @@ bool Raster3D::ShadeInLanes(const MeshPart& part, uint32_t first, uint32_t count
         lane.stagedFrom = lane.tris.Size();
         lane.trianglesClipped = 0;
     }
-    m_ShadePart = &part;
-    m_ShadeFirst = first;
-    m_ShadeCount = count;
-    m_ShadeBlock = block;
-    RunOnAll(Job::Shade);
+    RunLanes();
 
-    // Into the tiles in the order one thread would have put them: block by
-    // block, each from where its lane's last one ended.
-    for (uint32_t b = 0; b < blocks; ++b)
+    // Into the tiles in the order one thread would have put them.
+    for (size_t b = 0; b < blocks; ++b)
     {
-        const uint32_t l = b % lanes;
-        const size_t start = b < lanes ? m_Lanes[l].stagedFrom : m_BlockEnds[b - lanes];
-        for (size_t index = start; index < m_BlockEnds[b]; ++index)
+        for (uint32_t index = m_ShadeBlocks[b].from; index < m_ShadeBlocks[b].to; ++index)
         {
-            BinStaged(static_cast<int>(l), index);
+            BinStaged(static_cast<int>(b % lanes), index);
         }
     }
     for (GeometryLane& lane : m_Lanes)
@@ -1704,15 +2382,12 @@ bool Raster3D::ShadeInLanes(const MeshPart& part, uint32_t first, uint32_t count
 void Raster3D::ShadeLane(int index)
 {
     GeometryLane& lane = m_Lanes[static_cast<size_t>(index)];
-    const uint32_t lanes = static_cast<uint32_t>(m_Lanes.size());
-    const uint32_t block = m_ShadeBlock;
-    const uint32_t blocks = (m_ShadeCount + block - 1) / block;
-    for (uint32_t b = static_cast<uint32_t>(index); b < blocks; b += lanes)
+    for (size_t b = static_cast<size_t>(index); b < m_ShadeBlocks.size(); b += m_Lanes.size())
     {
-        const uint32_t start = m_ShadeFirst + b * block;
-        const uint32_t end = std::min(start + block, m_ShadeFirst + m_ShadeCount);
-        ShadeTriangles(*m_ShadePart, start, end, lane);
-        m_BlockEnds[b] = static_cast<uint32_t>(lane.tris.Size());
+        ShadeBlock& block = m_ShadeBlocks[b];
+        block.from = static_cast<uint32_t>(lane.tris.Size());
+        ShadeTriangles(m_PartsInView[block.part].part, block.first, block.end, lane);
+        block.to = static_cast<uint32_t>(lane.tris.Size());
     }
 }
 
@@ -1721,6 +2396,12 @@ bool Raster3D::FlushBatch()
     if (m_BatchCount == 0)
     {
         return true;  // nothing to make room from: the memory is not there
+    }
+    if (!m_Buffer)
+    {
+        // Drawn in strips, there is nowhere to fill yet
+        m_FrameFull = true;
+        return false;
     }
     if (!m_FrameDepthActive)
     {
@@ -1772,14 +2453,15 @@ size_t Raster3D::WorkingBytes(int32_t width, int32_t height, const RasterConfig&
 {
     const size_t batch = static_cast<size_t>(std::max(config.batchTriangles, 1));
     const int tile = std::max(config.tileSize, 8);
-    const size_t tiles = static_cast<size_t>((width + tile - 1) / tile) * ((height + tile - 1) / tile);
+    const int across = std::max(config.tileWidth > 0 ? config.tileWidth : tile, 8);
+    const size_t tiles = static_cast<size_t>((width + across - 1) / across) * ((height + tile - 1) / tile);
     const int threads = std::max(config.threadCount, 1);
     // A triangle's tile entries: most touch one or two tiles; four each is
     // the bound for one no larger than a tile, and larger ones are few. And
     // its tiles while the threads share the geometry out (ShadeInLanes).
     return batch * sizeof(RasterTri) + batch * 4 * sizeof(uint32_t) + batch * sizeof(TileRect) +
            tiles * sizeof(RegionArray<uint32_t>) + static_cast<size_t>(width) * height * sizeof(uint16_t) +
-           static_cast<size_t>(threads) * tile * tile * sizeof(uint16_t);
+           static_cast<size_t>(threads) * across * tile * sizeof(uint16_t);
 }
 
 // ---------------------------------------------------------------------------
@@ -1794,11 +2476,10 @@ void Raster3D::StartWorkers(int count)
         return;
     }
     m_StopWorkers = false;
-    m_WorkerStats.assign(static_cast<size_t>(count), RasterStats{});
+    m_WorkerStats.Reset();
     m_WorkerHasWork.assign(static_cast<size_t>(count), 0);
     // Every worker plus the calling thread. Set before any thread exists, so
     // no worker reads a container the main thread is still growing.
-    m_FillStride = count + 1;
     m_WorkersBusy = 0;
     m_Workers.reserve(static_cast<size_t>(count));
     for (int i = 0; i < count; ++i)
@@ -1835,51 +2516,75 @@ void Raster3D::StopWorkers()
         worker.join();
     }
     m_Workers.clear();
-    m_WorkerStats.clear();
     m_WorkerHasWork.clear();
+}
+
+Raster3D::Fill* Raster3D::FillWithTiles()
+{
+    // The one being finished first.
+    for (int i = 0; i < 2; ++i)
+    {
+        Fill& fill = m_Fills[m_FillNow ^ i];
+        if (fill.open && fill.nextTile.load(std::memory_order_relaxed) < fill.tileEnd)
+        {
+            return &fill;
+        }
+    }
+    return nullptr;
 }
 
 void Raster3D::WorkerLoop(int index)
 {
+    std::unique_lock<std::mutex> lock(m_WorkMutex);
     while (true)
     {
+        Fill* fill = nullptr;
+        m_WorkReady.wait(lock,
+                         [this, index, &fill]
+                         {
+                             fill = FillWithTiles();
+                             return m_StopWorkers || fill || m_WorkerHasWork[static_cast<size_t>(index)] != 0;
+                         });
+        if (m_StopWorkers)
         {
-            std::unique_lock<std::mutex> lock(m_WorkMutex);
-            m_WorkReady.wait(lock, [this, index]
-                             { return m_StopWorkers || m_WorkerHasWork[static_cast<size_t>(index)] != 0; });
-            if (m_StopWorkers)
-            {
-                return;
-            }
-            m_WorkerHasWork[static_cast<size_t>(index)] = 0;
+            return;
         }
-
-        // Outside the lock. Worker `index` takes every stride-th tile, or
-        // lane index + 1, and touches nothing another worker touches. The
-        // stride is fixed before any worker starts; m_Workers.size() may
-        // still be growing.
-        if (m_Job == Job::Fill)
+        // Outside the lock. Worker `index` takes tiles no other has, or lane
+        // index + 1, and touches nothing another worker touches.
+        if (fill)
         {
-            FillTileRange(index, m_FillStride, index, m_WorkerStats[index]);
-        }
-        else
-        {
-            ShadeLane(index + 1);
-        }
-
-        {
-            std::lock_guard<std::mutex> lock(m_WorkMutex);
-            if (--m_WorkersBusy == 0)
+            ++fill->inside;
+            lock.unlock();
+            RasterStats stats;
+            FillTiles(*fill, index, stats);
+            lock.lock();
+            m_WorkerStats.pixelsTested += stats.pixelsTested;
+            m_WorkerStats.pixelsWritten += stats.pixelsWritten;
+            if (--fill->inside == 0)
             {
                 m_WorkDone.notify_one();
             }
+            continue;
+        }
+        m_WorkerHasWork[static_cast<size_t>(index)] = 0;
+        lock.unlock();
+        ShadeLane(index + 1);
+        lock.lock();
+        if (--m_WorkersBusy == 0)
+        {
+            m_WorkDone.notify_one();
         }
     }
 }
 
 void Raster3D::SetBackground(const uint8_t* pixel)
 {
-    std::memcpy(m_Background, pixel, std::min(m_BytesPerPixel, sizeof(m_Background)));
+    // Left alone when it is the same: a strip ahead may be reading it.
+    const size_t bytes = std::min(m_BytesPerPixel, sizeof(m_Background));
+    if (std::memcmp(m_Background, pixel, bytes) != 0)
+    {
+        std::memcpy(m_Background, pixel, bytes);
+    }
     m_HasBackground = true;
 }
 
@@ -1891,29 +2596,79 @@ void Raster3D::FillBackground(const TileTarget& target, int maxX, int maxY)
     for (int y = target.originY; y <= maxY; ++y)
     {
         uint8_t* row = target.colour + (y - target.originY) * target.colourStride;
-        if (m_BytesPerPixel == 2)
+        if (target.pixelBytes == 2)
         {
             uint16_t pixel;
             std::memcpy(&pixel, m_Background, 2);
             std::fill_n(reinterpret_cast<uint16_t*>(row), count, pixel);
             continue;
         }
-        if (m_BytesPerPixel == 4)
+        if (target.pixelBytes == 4)
         {
-            uint32_t pixel;
-            std::memcpy(&pixel, m_Background, 4);
+            // Three bytes in a word leave its last one 0.
+            uint32_t pixel = 0;
+            std::memcpy(&pixel, m_Background, m_BytesPerPixel);
             std::fill_n(reinterpret_cast<uint32_t*>(row), count, pixel);
             continue;
         }
-        for (int x = 0; x < count; ++x)
-        {
-            std::memcpy(row + static_cast<size_t>(x) * m_BytesPerPixel, m_Background, m_BytesPerPixel);
-        }
+        DekiRendering::FillPixels888(row, m_Background, count);
     }
+}
+
+Mesh3DPixels Raster3D::PixelsNow() const
+{
+    // As for samples: in batches the depth is the whole frame's.
+    return m_FrameDepthActive || !DekiRendering::CanUpscale(m_Format) ? Mesh3DPixels::All : m_Config.pixels;
+}
+
+void Raster3D::TileScratch::Hold(size_t bytes)
+{
+    // Read and written over and over: in internal memory where it is small
+    // enough to have, which a cache in front of slow memory does not replace.
+    constexpr size_t kFast = 16 * 1024;
+    // A block too large for there is not kept for a small one: a picture with
+    // several samples a pixel would leave every one after it in slow memory.
+    if (bytes <= held && (bytes > kFast || held <= kFast))
+    {
+        return;
+    }
+    Free();
+    constexpr size_t kAlign = 16;
+    const size_t whole = bytes + kAlign;
+    if (bytes <= kFast)
+    {
+        block = Deki::Memory::Allocate(whole, Deki::Memory::Internal);
+    }
+    if (!block)
+    {
+        block = Deki::Memory::Allocate(whole, Deki::Memory::External);
+    }
+    if (!block)
+    {
+        // As a vector did: nothing can be drawn without it.
+        std::abort();
+    }
+    held = bytes;
+    data = reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(block) + kAlign - 1) & ~(kAlign - 1));
+}
+
+void Raster3D::TileScratch::Free()
+{
+    if (block)
+    {
+        Deki::Memory::Free(block);
+    }
+    block = nullptr;
+    data = nullptr;
+    held = 0;
 }
 
 int Raster3D::SamplesNow() const
 {
+    if (m_Config.pixels != Mesh3DPixels::All)
+    {
+        return 1;
+    }
     // In batches the depth is the frame's, one a pixel. RGB565 with alpha
     // has its halves across bytes no average keeps.
     if (m_FrameDepthActive || m_Format == Deki::ColorFormat::RGB565A8)
@@ -1923,16 +2678,16 @@ int Raster3D::SamplesNow() const
     return m_Config.softwareSamples >= 4 ? 4 : m_Config.softwareSamples >= 2 ? 2 : 1;
 }
 
-void Raster3D::Resolve(const std::vector<uint8_t>& samples, int count, int originX, int originY, int maxX, int maxY)
+void Raster3D::Resolve(const uint8_t* samples, int count, uint8_t* frame, int originX, int originY, int maxX, int maxY)
 {
-    const size_t tileRow = static_cast<size_t>(m_Config.tileSize) * m_BytesPerPixel;
+    const size_t tileRow = static_cast<size_t>(m_TileWidth) * m_BytesPerPixel;
     const size_t tileBytes = tileRow * static_cast<size_t>(m_Config.tileSize);
     const size_t pixels = static_cast<size_t>(maxX - originX + 1);
     const int shift = count == 4 ? 2 : 1;
     for (int y = originY; y <= maxY; ++y)
     {
-        const uint8_t* const from = samples.data() + static_cast<size_t>(y - originY) * tileRow;
-        uint8_t* const to = m_Buffer + (static_cast<size_t>(y) * m_Width + originX) * m_BytesPerPixel;
+        const uint8_t* const from = samples + static_cast<size_t>(y - originY) * tileRow;
+        uint8_t* const to = frame + (static_cast<size_t>(y) * m_Width + originX) * m_BytesPerPixel;
         if (m_BytesPerPixel == 2)
         {
             // Red and blue apart from green, so each has room to add up in.
@@ -1992,61 +2747,166 @@ void Raster3D::EndFrame()
     FillAll();
 }
 
-void Raster3D::FillAll()
+bool Raster3D::PlaceStrip(const Strip& strip, Fill& fill) const
 {
-    ++m_Stats.batches;
-    const auto started = std::chrono::steady_clock::now();
-    struct Timer
+    if (!strip.buffer || strip.rows <= 0)
     {
-        RasterStats& stats;
-        std::chrono::steady_clock::time_point started;
-        ~Timer()
-        {
-            stats.fillMicros += static_cast<uint32_t>(
-                std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started)
-                    .count());
-        }
-    } timer{ m_Stats, started };
-    const int tileCount = m_TilesX * m_TilesY;
-    const int threads = static_cast<int>(m_TileDepth.size());
-    // The background goes only into the frame's first fill: later batches
-    // draw over it.
-    struct BackgroundOnce
+        return false;
+    }
+    // Where the frame's first row would be: nothing above the strip is
+    // written.
+    const size_t pitch = static_cast<size_t>(m_Width) * m_BytesPerPixel;
+    fill.buffer =
+        reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(strip.buffer) - static_cast<size_t>(strip.top) * pitch);
+    fill.rowFirst = std::max(0, static_cast<int>(strip.top));
+    fill.rowEnd = std::min(static_cast<int>(m_Height), static_cast<int>(strip.top + strip.rows));
+    fill.columnFirst = 0;
+    fill.columnEnd = m_Width;
+    const Deki::Rect& part = strip.part;
+    if (part.right > part.left && part.bottom > part.top)
     {
-        bool& has;
-        ~BackgroundOnce() { has = false; }
-    } backgroundOnce{ m_HasBackground };
+        fill.rowFirst = std::max(fill.rowFirst, static_cast<int>(strip.top + part.top));
+        fill.rowEnd = std::min(fill.rowEnd, static_cast<int>(strip.top + part.bottom));
+        fill.columnFirst = std::max(0, static_cast<int>(part.left));
+        fill.columnEnd = std::min(fill.columnEnd, static_cast<int>(part.right));
+    }
+    return fill.rowFirst < fill.rowEnd && fill.columnFirst < fill.columnEnd;
+}
 
-    if (threads <= 1 || tileCount <= 1 || m_Workers.empty())
+void Raster3D::FillStrip(uint8_t* buffer, int32_t top, int32_t rows, const Deki::Rect& part, const StripAhead* ahead)
+{
+    if (m_Buffer || !buffer || rows <= 0)
     {
-        FillTileRange(0, 1, 0, m_Stats);
         return;
     }
-
-    // Interleaved, not contiguous: geometry clusters, so solid blocks of
-    // screen would give one thread the empty tiles and another all the work.
-    // Striding spreads a cluster across all threads.
-    for (RasterStats& s : m_WorkerStats)
+    // The other one is not open, or is this strip, begun already.
+    Fill& next = m_Fills[m_FillNow ^ 1];
+    Fill place;
+    const bool any = PlaceStrip({ buffer, top, rows, part }, place);
+    const bool begun = next.open && any && next.buffer == place.buffer && next.rowFirst == place.rowFirst &&
+                       next.rowEnd == place.rowEnd && next.columnFirst == place.columnFirst &&
+                       next.columnEnd == place.columnEnd;
+    if (!begun)
     {
-        s.Reset();
+        EndAhead();
+        if (any)
+        {
+            next.buffer = place.buffer;
+            next.rowFirst = place.rowFirst;
+            next.rowEnd = place.rowEnd;
+            next.columnFirst = place.columnFirst;
+            next.columnEnd = place.columnEnd;
+            next.hasBackground = m_HasBackground;
+        }
     }
-
-    RunOnAll(Job::Fill);
-
-    for (const RasterStats& s : m_WorkerStats)
+    if (any)
     {
-        m_Stats.pixelsTested += s.pixelsTested;
-        m_Stats.pixelsWritten += s.pixelsWritten;
+        {
+            std::lock_guard<std::mutex> lock(m_WorkMutex);
+            m_FillNow ^= 1;
+        }
+        if (!begun)
+        {
+            OpenFill(next);
+        }
+        FinishFill(next, ahead);
+    }
+    // The next strip says what it starts from itself.
+    m_HasBackground = false;
+}
+
+void Raster3D::EndAhead()
+{
+    std::unique_lock<std::mutex> lock(m_WorkMutex);
+    Fill& fill = m_Fills[m_FillNow ^ 1];
+    if (fill.open)
+    {
+        fill.open = false;
+        fill.nextTile.store(fill.tileEnd, std::memory_order_relaxed);
+        m_WorkDone.wait(lock, [&fill] { return fill.inside == 0; });
     }
 }
 
-void Raster3D::RunOnAll(Job job)
+void Raster3D::OpenFill(Fill& fill)
 {
-    const int workerCount = static_cast<int>(m_Workers.size());
+    const int tile = m_Config.tileSize;
     {
         std::lock_guard<std::mutex> lock(m_WorkMutex);
-        m_Job = job;
-        m_WorkersBusy = workerCount;
+        fill.tileX = fill.columnFirst / m_TileWidth;
+        fill.tileY = fill.rowFirst / tile;
+        fill.tilesAcross = (fill.columnEnd + m_TileWidth - 1) / m_TileWidth - fill.tileX;
+        fill.tileEnd = fill.tilesAcross * ((fill.rowEnd + tile - 1) / tile - fill.tileY);
+        fill.nextTile.store(0, std::memory_order_relaxed);
+        fill.open = true;
+    }
+    if (!m_Workers.empty())
+    {
+        m_WorkReady.notify_all();
+    }
+}
+
+void Raster3D::FinishFill(Fill& fill, const StripAhead* ahead)
+{
+    ++m_Stats.batches;
+    const auto started = std::chrono::steady_clock::now();
+    // A tile at a time to whichever thread is free: geometry clusters, so a
+    // fixed share would give one thread the empty tiles and another all the
+    // work.
+    fill.ahead.store(m_Workers.empty() ? nullptr : ahead);
+    FillTiles(fill, static_cast<int>(m_Workers.size()), m_Stats);
+    // Asked by a worker, that worker is still counted inside.
+    fill.ahead.store(nullptr);
+    {
+        std::unique_lock<std::mutex> lock(m_WorkMutex);
+        fill.open = false;
+        // While others are on their last tiles, some of the next strip's.
+        Fill& next = m_Fills[m_FillNow ^ 1];
+        while (fill.inside != 0 && next.open)
+        {
+            lock.unlock();
+            const int index = next.nextTile.fetch_add(1, std::memory_order_relaxed);
+            const bool any = index < next.tileEnd;
+            if (any)
+            {
+                FillTile(next, next.tileX + index % next.tilesAcross, next.tileY + index / next.tilesAcross,
+                         static_cast<int>(m_Workers.size()), m_Stats);
+            }
+            lock.lock();
+            if (!any)
+            {
+                break;
+            }
+        }
+        m_WorkDone.wait(lock, [&fill] { return fill.inside == 0; });
+        m_Stats.pixelsTested += m_WorkerStats.pixelsTested;
+        m_Stats.pixelsWritten += m_WorkerStats.pixelsWritten;
+        m_WorkerStats.Reset();
+    }
+    m_Stats.fillMicros += static_cast<uint32_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count());
+}
+
+void Raster3D::FillAll()
+{
+    Fill& fill = m_Fills[m_FillNow];
+    fill.buffer = m_Buffer;
+    fill.rowFirst = 0;
+    fill.rowEnd = m_Height;
+    fill.columnFirst = 0;
+    fill.columnEnd = m_Width;
+    fill.hasBackground = m_HasBackground;
+    OpenFill(fill);
+    FinishFill(fill, nullptr);
+    // The background goes only into the frame's first fill: later batches
+    // draw over it.
+    m_HasBackground = false;
+}
+
+void Raster3D::RunLanes()
+{
+    {
+        std::lock_guard<std::mutex> lock(m_WorkMutex);
+        m_WorkersBusy = static_cast<int>(m_Workers.size());
         for (char& hasWork : m_WorkerHasWork)
         {
             hasWork = 1;
@@ -2054,16 +2914,8 @@ void Raster3D::RunOnAll(Job job)
     }
     m_WorkReady.notify_all();
 
-    // The calling thread takes a share instead of idling: the last tiles, or
-    // lane 0.
-    if (job == Job::Fill)
-    {
-        FillTileRange(workerCount, m_FillStride, workerCount, m_Stats);
-    }
-    else
-    {
-        ShadeLane(0);
-    }
+    // The calling thread takes lane 0 instead of idling.
+    ShadeLane(0);
 
     std::unique_lock<std::mutex> lock(m_WorkMutex);
     m_WorkDone.wait(lock, [this] { return m_WorkersBusy == 0; });
@@ -2078,46 +2930,112 @@ Raster3D::~Raster3D()
     }
 }
 
-void Raster3D::FillTileRange(int start, int stride, int thread, RasterStats& stats)
+void Raster3D::BeginAhead(const Fill& fill, const StripAhead& ahead)
 {
-    const int tileCount = m_TilesX * m_TilesY;
-    for (int index = start; index < tileCount; index += stride)
+    Fill& next = m_Fills[m_FillNow ^ 1];
+    Strip strip;
+    if (ahead.take(ahead.user, strip) && PlaceStrip(strip, next))
     {
-        FillTile(index % m_TilesX, index / m_TilesX, thread, stats);
+        next.hasBackground = fill.hasBackground;
+        OpenFill(next);
     }
 }
 
-void Raster3D::FillTile(int tileX, int tileY, int thread, RasterStats& stats)
+void Raster3D::FillTiles(Fill& fill, int thread, RasterStats& stats)
+{
+    const int last = fill.tileEnd - 1 - static_cast<int>(m_Workers.size());
+    while (true)
+    {
+        const int index = fill.nextTile.fetch_add(1, std::memory_order_relaxed);
+        const StripAhead* const ahead = index >= last ? fill.ahead.exchange(nullptr) : nullptr;
+        if (ahead)
+        {
+            BeginAhead(fill, *ahead);
+        }
+        if (index >= fill.tileEnd)
+        {
+            return;
+        }
+        FillTile(fill, fill.tileX + index % fill.tilesAcross, fill.tileY + index / fill.tilesAcross, thread, stats);
+    }
+}
+
+namespace
+{
+/// Which of a tile's triangles drew any of its pixels, by their place in its
+/// bin: the others have no edge to smooth. Past what it holds, any may have.
+struct Shown
+{
+    static constexpr size_t kMost = 1024;
+    uint32_t bits[kMost / 32];
+    explicit Shown(size_t count)
+    {
+        const size_t words = (std::min(count, kMost) + 31) / 32;
+        std::fill(bits, bits + words, 0u);
+    }
+    void Mark(size_t i)
+    {
+        if (i < kMost)
+        {
+            bits[i / 32] |= 1u << (i % 32);
+        }
+    }
+    bool Has(size_t i) const { return i >= kMost || ((bits[i / 32] >> (i % 32)) & 1u) != 0; }
+};
+}  // namespace
+
+DEKI_FAST_ATTR void Raster3D::FillTile(const Fill& fill, int tileX, int tileY, int thread, RasterStats& stats)
 {
     const RegionArray<uint32_t>& bin = m_Bins[static_cast<size_t>(tileY) * m_TilesX + tileX];
-    if (bin.Empty() && !m_HasBackground)
+    if (bin.Empty() && !fill.hasBackground)
     {
         return;
     }
 
     const int tile = m_Config.tileSize;
-    const int originX = tileX * tile;
-    const int originY = tileY * tile;
-    const int maxX = std::min(originX + tile, static_cast<int>(m_Width)) - 1;
-    const int maxY = std::min(originY + tile, static_cast<int>(m_Height)) - 1;
+    // Only what is being filled, where a strip or a part of one ends inside a
+    // tile.
+    const int originX = std::max(tileX * m_TileWidth, fill.columnFirst);
+    const int originY = std::max(tileY * tile, fill.rowFirst);
+    const int maxX = std::min((tileX + 1) * m_TileWidth, fill.columnEnd) - 1;
+    const int maxY = std::min((tileY + 1) * tile, fill.rowEnd) - 1;
+    if (originX > maxX || originY > maxY)
+    {
+        return;
+    }
 
     // In batches, the frame's depth, which earlier batches wrote. Otherwise
     // this thread's scratch buffer, reset and reused for every tile it takes.
     TileTarget target;
     target.colourStride = static_cast<ptrdiff_t>(m_Width) * static_cast<ptrdiff_t>(m_BytesPerPixel);
-    target.colour = m_Buffer + static_cast<ptrdiff_t>(originY) * target.colourStride +
+    target.colour = fill.buffer + static_cast<ptrdiff_t>(originY) * target.colourStride +
                     static_cast<ptrdiff_t>(originX) * static_cast<ptrdiff_t>(m_BytesPerPixel);
-    target.depth = m_TileDepth[static_cast<size_t>(thread)].data();
-    target.depthStride = tile;
+    target.depth = reinterpret_cast<uint16_t*>(m_TileDepth[static_cast<size_t>(thread)].data);
+    target.depthStride = m_TileWidth;
+    target.pixelBytes = static_cast<int>(m_BytesPerPixel);
     target.originX = originX;
     target.originY = originY;
+    target.tileX = tileX * m_TileWidth;
+    target.tileY = tileY * tile;
     if (m_FrameDepthActive)
     {
         target.depth = m_FrameDepth + static_cast<size_t>(originY) * m_Width + originX;
         target.depthStride = m_Width;
     }
-    auto clearDepth = [&target, tile]()
-    { std::fill_n(target.depth, static_cast<size_t>(tile) * tile, static_cast<uint16_t>(kDepthMax)); };
+    const size_t depthCells = static_cast<size_t>(maxY - originY + 1) * m_TileWidth;
+    // All ones is the farthest.
+    static_assert(kDepthMax == 0xFFFF);
+    auto clearDepth = [&target, depthCells]() { std::memset(target.depth, 0xFF, depthCells * sizeof(uint16_t)); };
+
+    // Fewer than all the pixels, and the rest worked out from them. Half only
+    // over a background known here, as a picture drawn before would be lost,
+    // and a tile nothing is in is its background either way.
+    if (!bin.Empty() && (m_Shrink != 0 || (fill.hasBackground && PixelsNow() == Mesh3DPixels::Half &&
+                                           ((originX | originY | (maxX + 1) | (maxY + 1)) & 1) == 0)))
+    {
+        FillFewer(bin, target, fill.hasBackground, originX, originY, maxX, maxY, thread, stats);
+        return;
+    }
 
     // Several samples: the tile that many times over in colour of its own,
     // each a part of a pixel aside, and their average. Only where the frame
@@ -2130,15 +3048,15 @@ void Raster3D::FillTile(int tileX, int tileY, int thread, RasterStats& stats)
         static constexpr float kShift4[4][2] = {
             { -0.125f, -0.375f }, { 0.375f, -0.125f }, { 0.125f, 0.375f }, { -0.375f, 0.125f }
         };
-        std::vector<uint8_t>& colour = m_TileColour[static_cast<size_t>(thread)];
+        uint8_t* const colour = m_TileColour[static_cast<size_t>(thread)].data;
         const uint8_t* const frame = target.colour;
         const ptrdiff_t frameStride = target.colourStride;
         const size_t rowBytes = static_cast<size_t>(maxX - originX + 1) * m_BytesPerPixel;
-        target.colourStride = static_cast<ptrdiff_t>(tile) * static_cast<ptrdiff_t>(m_BytesPerPixel);
+        target.colourStride = static_cast<ptrdiff_t>(m_TileWidth) * static_cast<ptrdiff_t>(m_BytesPerPixel);
         for (int i = 0; i < samples; ++i)
         {
-            target.colour = colour.data() + static_cast<ptrdiff_t>(i) * target.colourStride * tile;
-            if (m_HasBackground)
+            target.colour = colour + static_cast<ptrdiff_t>(i) * target.colourStride * tile;
+            if (fill.hasBackground)
             {
                 FillBackground(target, maxX, maxY);
             }
@@ -2156,7 +3074,7 @@ void Raster3D::FillTile(int tileX, int tileY, int thread, RasterStats& stats)
                 FillTriangleInTile(TriAt(entry), maxX, maxY, target, shift[0], shift[1], stats);
             }
         }
-        Resolve(colour, samples, originX, originY, maxX, maxY);
+        Resolve(colour, samples, fill.buffer, originX, originY, maxX, maxY);
         return;
     }
 
@@ -2166,21 +3084,930 @@ void Raster3D::FillTile(int tileX, int tileY, int thread, RasterStats& stats)
         // and reads no depth.
         clearDepth();
     }
-    if (m_HasBackground)
+    if (fill.hasBackground)
     {
         FillBackground(target, maxX, maxY);
     }
-    for (uint32_t entry : bin)
+    Shown shown(bin.Size());
+    for (size_t i = 0; i < bin.Size(); ++i)
     {
-        FillTriangleInTile(TriAt(entry), maxX, maxY, target, 0.0f, 0.0f, stats);
+        const RasterTri& tri = TriAt(bin[i]);
+        const auto before = stats.pixelsWritten;
+        if (tri.prepared)
+        {
+            FillPrepared(tri, maxX, maxY, target, stats);
+        }
+        else
+        {
+            FillTriangleInTile(tri, maxX, maxY, target, 0.0f, 0.0f, stats);
+        }
+        if (stats.pixelsWritten != before)
+        {
+            shown.Mark(i);
+        }
+    }
+    // Not in batches: a later one may still draw over an edge, or past it.
+    if (m_Config.smoothEdges && !m_FrameDepthActive && target.pixelBytes >= 3)
+    {
+        for (size_t i = 0; i < bin.Size(); ++i)
+        {
+            if (shown.Has(i))
+            {
+                SmoothEdges(TriAt(bin[i]), maxX, maxY, target);
+            }
+        }
     }
 }
 
-void Raster3D::FillTriangleInTile(const RasterTri& tri, int maxX, int maxY, const TileTarget& target, float shiftX,
-                                  float shiftY, RasterStats& stats)
+DEKI_FAST_ATTR void Raster3D::FillFewer(const RegionArray<uint32_t>& bin, TileTarget& target, bool hasBackground,
+                                        int originX, int originY, int maxX, int maxY, int thread, RasterStats& stats)
 {
+    uint8_t* const colour = m_TileColour[static_cast<size_t>(thread)].data;
+    uint8_t* const to = target.colour;
+    const size_t toStride = static_cast<size_t>(target.colourStride);
+    const int width = maxX - originX + 1, height = maxY - originY + 1;
+    const int columns = DekiRendering::HalfColumns(m_TileWidth);
+    const bool half = m_Shrink == 0;
+    target.checkerboard = half;
+    target.pixelBytes = DekiRendering::HeldBytes(m_Format);
+    target.colour = colour;
+    target.colourStride = static_cast<ptrdiff_t>(columns) * target.pixelBytes;
+    target.depthStride = columns;
+    // From a row before the tile to a row after it; of a quarter, from a
+    // column before it to one after it too.
+    int lastX, lastY;
+    if (half)
+    {
+        target.originX = originX / 2;
+        target.originY = originY - 1;
+        lastX = target.originX + width / 2;
+        lastY = maxY + 1;
+    }
+    else
+    {
+        target.originX = (originX >> 1) - 1;
+        target.originY = (originY >> 1) - 1;
+        target.tileX >>= 1;
+        target.tileY >>= 1;
+        lastX = (maxX >> 1) + 1;
+        lastY = (maxY >> 1) + 1;
+    }
+    // Whole rows of the scratch: one stretch of memory. All ones is the
+    // farthest.
+    const int cells = (lastY - target.originY + 1) * columns;
+    DekiRendering::FillWords(reinterpret_cast<uint32_t*>(target.depth), 0xFFFFFFFFu, cells / 2);
+    if (!hasBackground)
+    {
+        // What is there, one pixel in four: those around it are not in reach.
+        const size_t bytes = m_BytesPerPixel;
+        std::memset(colour, 0, static_cast<size_t>(cells) * static_cast<size_t>(target.pixelBytes));
+        for (int y = target.originY; y <= lastY; ++y)
+        {
+            const uint8_t* const row = to + static_cast<size_t>(std::clamp(y * 2, originY, maxY) - originY) * toStride;
+            uint8_t* const held = colour + (y - target.originY) * target.colourStride;
+            for (int x = target.originX; x <= lastX; ++x)
+            {
+                std::memcpy(held + (x - target.originX) * target.pixelBytes,
+                            row + static_cast<size_t>(std::clamp(x * 2, originX, maxX) - originX) * bytes, bytes);
+            }
+        }
+    }
+    else if (target.pixelBytes == 4)
+    {
+        uint32_t pixel = 0;
+        std::memcpy(&pixel, m_Background, m_BytesPerPixel);
+        DekiRendering::FillWords(reinterpret_cast<uint32_t*>(colour), pixel, cells);
+    }
+    else
+    {
+        FillBackground(target, lastX, lastY);
+    }
+    Shown shown(bin.Size());
+    for (size_t i = 0; i < bin.Size(); ++i)
+    {
+        const RasterTri& tri = TriAt(bin[i]);
+        const auto before = stats.pixelsWritten;
+        if (tri.prepared)
+        {
+            FillPrepared(tri, lastX, lastY, target, stats);
+        }
+        else
+        {
+            FillTriangleInTile(tri, lastX, lastY, target, 0.0f, 0.0f, stats);
+        }
+        if (stats.pixelsWritten != before)
+        {
+            shown.Mark(i);
+        }
+    }
+    if (m_Config.smoothEdges && !half && target.pixelBytes == 4)
+    {
+        for (size_t i = 0; i < bin.Size(); ++i)
+        {
+            if (shown.Has(i))
+            {
+                SmoothEdges(TriAt(bin[i]), lastX, lastY, target);
+            }
+        }
+    }
+    const size_t stride = static_cast<size_t>(target.colourStride);
+    uint32_t* const scratch =
+        reinterpret_cast<uint32_t*>(colour + stride * static_cast<size_t>(DekiRendering::HalfRows(m_Config.tileSize)));
+    if (half)
+    {
+        DekiRendering::FromCheckerboard(colour, stride, to, toStride, width, height, m_Format, scratch);
+    }
+    else
+    {
+        DekiRendering::FromQuarter(colour, stride, to, toStride, originX & 1, originY & 1, width, height, m_Format,
+                                   scratch);
+    }
+}
+
+bool Raster3D::TakesQuick(const Material3D& material, const RasterConfig& config, Deki::ColorFormat format)
+{
+    const Texture3D* const tex = material.texture;
+    return tex && tex->blocked && tex->palette888 &&
+           (format == Deki::ColorFormat::RGB888 || format == Deki::ColorFormat::ARGB8888) &&
+           material.shading == ShadingModel::Unlit && !material.alphaTest && config.depthTest && config.depthWrite &&
+           KindOfTexture(tex) == TexKind::Palette888Blocked;
+}
+
+bool Raster3D::FillQuick(const RasterTri& tri, int maxX, int maxY, const TileTarget& target, float shiftX,
+                         float shiftY, RasterStats& stats)
+{
+    const Material3D& mat = m_Materials[tri.materialIndex];
+    const Texture3D* const tex = mat.texture;
+    const bool perspective = !tri.linear;
+    if (!TakesQuick(mat, m_Config, m_Format) ||
+        (perspective && (!m_Config.perspectiveCorrect || !(m_Config.linearError > 0.0f))))
+    {
+        return false;
+    }
+    const int lastRow = maxY - target.originY;
+    // From the target's first pixel: a checkerboard's pixel k of a row is at
+    // 2k + aside, where aside is 1 on an even row of the frame and 0 on an
+    // odd one.
+    const int shift = target.checkerboard ? 1 : 0;
+    const int firstX = target.originX * (1 << shift) - shift;
+    const float tileX = static_cast<float>(firstX) - shiftX, tileY = static_cast<float>(target.originY) - shiftY;
+    const float x0 = tri.v[0].x - tileX, y0 = tri.v[0].y - tileY;
+    const float x1 = tri.v[1].x - tileX, y1 = tri.v[1].y - tileY;
+    const float x2 = tri.v[2].x - tileX, y2 = tri.v[2].y - tileY;
+    const float x3 = tri.four ? tri.x3 - tileX : x0, y3 = tri.four ? tri.y3 - tileY : y0;
+    // Everything in 32 bits: corners within 512 pixels of the tile, and
+    // depths off the ends of their range by more than whole steps can be out.
+    constexpr float kFar = 511.0f;
+    constexpr float kDeep = 0.9997f;
+    auto within = [](float a, float b, float c, float most)
+    { return std::fabs(a) < most && std::fabs(b) < most && std::fabs(c) < most; };
+    if (!within(x0, x1, x2, kFar) || !within(y0, y1, y2, kFar) ||
+        !within(x3, y3, 0.0f, kFar) || !within(tri.v[0].z, tri.v[1].z, tri.v[2].z, kDeep))
+    {
+        return false;
+    }
+
+    // The corners in 28.4, as FillTriangleInTile's, the way around that goes
+    // from the top down its right side.
+    struct Corner
+    {
+        int32_t x, y;
+    };
+    auto corner = [](float x, float y) -> Corner
+    {
+        // Above zero first, where a cast rounds down.
+        constexpr float kUp = 1024.0f * kSubScale;
+        return { static_cast<int32_t>(x * kSubScale + (kUp + 0.5f)) - static_cast<int32_t>(kUp),
+                 static_cast<int32_t>(y * kSubScale + (kUp + 0.5f)) - static_cast<int32_t>(kUp) };
+    };
+    Corner corners[4] = { corner(x0, y0), corner(x1, y1), corner(x2, y2), {} };
+    int count = 3;
+    if (tri.four)
+    {
+        corners[3] = corners[2];
+        corners[2] = corner(x3, y3);
+        count = 4;
+    }
+    int top = 0, bottom = 0;
+    for (int i = 1; i < count; ++i)
+    {
+        top = corners[i].y < corners[top].y ? i : top;
+        bottom = corners[i].y > corners[bottom].y ? i : bottom;
+    }
+    // The next corner down the right side (1) or the left (0).
+    auto down = [count](int i, int right) { return right ? (i + 1 == count ? 0 : i + 1) : (i == 0 ? count : i) - 1; };
+    // The first row whose middle is at a height or below it.
+    auto rowAt = [](int32_t y) { return static_cast<int>((y + kSubScale / 2 - 1) >> kSubBits); };
+    const int start = std::max(0, rowAt(corners[top].y)), stop = std::min(lastRow + 1, rowAt(corners[bottom].y));
+    if (start >= stop)
+    {
+        return true;
+    }
+    // Beside the tile: it was put here by the box around it. An edge with all
+    // of the tile past it says so.
+    {
+        const int32_t wide = ((maxX - target.originX + 1) << shift) * kSubScale, high = (lastRow + 1) * kSubScale;
+        auto past = [wide, high](const Corner& a, const Corner& b, bool right)
+        {
+            const int32_t x = b.x - a.x, y = b.y - a.y;
+            return right ? x * ((x > 0 ? high : 0) - a.y) + y * (a.x + 1) < 0
+                         : x * ((x > 0 ? 0 : high) - a.y) - y * (wide - a.x + 1) > 0;
+        };
+        for (int right = 0; right < 2; ++right)
+        {
+            for (int i = top; i != bottom;)
+            {
+                const int j = down(i, right);
+                if (past(corners[i], corners[j], right != 0))
+                {
+                    return true;
+                }
+                i = j;
+            }
+        }
+    }
+
+    // Where an edge crosses the middle of each row, in 16.16: worked out
+    // from its own ends, so two triangles that share it, and the tiles and
+    // strips it passes through, agree on it. Rounding takes it less than
+    // kOut off, and each side reaches that much further, so that no gap can
+    // open beside a triangle the other loop draws.
+    struct Edge
+    {
+        int32_t x, step;
+    };
+    constexpr int32_t kOut = 1200;
+    auto edge = [&](const Corner& a, const Corner& b, int row) -> Edge
+    {
+        const float slope = static_cast<float>(b.x - a.x) * 65536.0f * Reciprocal(static_cast<float>(b.y - a.y));
+        const int first = rowAt(a.y);
+        const int32_t in = first * kSubScale + kSubScale / 2 - a.y;
+        const int32_t step = static_cast<int32_t>(slope);
+        return { static_cast<int32_t>(static_cast<uint32_t>(a.x * (65536 / kSubScale) - 0x8000) +
+                                      static_cast<uint32_t>(static_cast<int32_t>(slope * static_cast<float>(in) *
+                                                                                 (1.0f / kSubScale))) +
+                                      static_cast<uint32_t>(step) * static_cast<uint32_t>(row - first)),
+                 step };
+    };
+
+    // What a value steps by, per pixel across and down.
+    const float area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+    if (area == 0.0f)
+    {
+        return true;
+    }
+    float acrossB = 0.0f, acrossC = 0.0f, downB = 0.0f, downC = 0.0f;
+    struct Plane
+    {
+        float at, x, y;
+    };
+    auto plane = [&](float a, float b, float c) -> Plane
+    { return { a, (b - a) * acrossB - (c - a) * acrossC, (c - a) * downC - (b - a) * downB }; };
+    QuickTriangle quick;
+
+    // Its depth: from the pixel its first corner is in.
+    const float inverse = Reciprocal(area);
+    acrossB = (y2 - y0) * inverse;
+    acrossC = (y1 - y0) * inverse;
+    downB = (x2 - x0) * inverse;
+    downC = (x1 - x0) * inverse;
+    {
+        constexpr float kDepthScale = static_cast<float>(kDepthMax) * 0.5f * (1 << kDepthFrac);
+        const Plane z = plane(tri.v[0].z * kDepthScale + kDepthScale, tri.v[1].z * kDepthScale + kDepthScale,
+                              tri.v[2].z * kDepthScale + kDepthScale);
+        const int atX = FloorToInt(x0), atY = FloorToInt(y0);
+        const float zAt =
+            z.at + z.x * (static_cast<float>(atX) + 0.5f - x0) + z.y * (static_cast<float>(atY) + 0.5f - y0);
+        if (!within(z.x, z.y, zAt * 0.5f, 1.0e9f))
+        {
+            return false;
+        }
+        quick.zX = static_cast<uint32_t>(static_cast<int32_t>(z.x));
+        quick.zY = static_cast<uint32_t>(static_cast<int32_t>(z.y));
+        quick.z = static_cast<uint32_t>(static_cast<int32_t>(zAt)) - quick.zX * static_cast<uint32_t>(atX) +
+                  quick.zY * static_cast<uint32_t>(start - atY);
+    }
+
+    // The rows' ends: down both sides at once, from corner to corner.
+    {
+        int at[2] = { top, top }, until[2] = { start, start };
+        Edge side[2] = {};
+        int pieces = 0;
+        for (int row = start; row < stop && pieces < 3;)
+        {
+            for (int right = 0; right < 2; ++right)
+            {
+                while (until[right] <= row && at[right] != bottom)
+                {
+                    const int from = at[right], to = down(from, right);
+                    at[right] = to;
+                    until[right] = std::min(stop, rowAt(corners[to].y));
+                    if (until[right] > row)
+                    {
+                        side[right] = edge(corners[from], corners[to], row);
+                    }
+                }
+            }
+            const int end = std::min(until[0], until[1]);
+            if (end <= row)
+            {
+                break;
+            }
+            quick.pieces[pieces++] = { side[0].x + 0xFFFF - kOut, side[0].step, side[1].x + kOut - 1, side[1].step,
+                                       end - row };
+            for (Edge& e : side)
+            {
+                e.x = static_cast<int32_t>(static_cast<uint32_t>(e.x) +
+                                           static_cast<uint32_t>(e.step) * static_cast<uint32_t>(end - row));
+            }
+            row = end;
+        }
+        quick.count = pieces;
+    }
+    quick.piece = 0;
+    quick.fromX = 0;
+    quick.toX = ((maxX - target.originX) << shift) + shift;
+    quick.aside = shift & ~(target.originY + start);
+    quick.colour = target.colour + static_cast<ptrdiff_t>(start) * target.colourStride;
+    quick.colourStep = target.colourStride;
+    quick.depth = target.depth + static_cast<ptrdiff_t>(start) * target.depthStride;
+    quick.depthStep = target.depthStride;
+    quick.tex = tex;
+    quick.covered = 0;
+    // Many of a detailed model's triangles in a tile cover no pixel's middle
+    // or show none, and are done with here.
+    if (!(shift != 0 ? FindQuickRow<1>(quick) : FindQuickRow<0>(quick)))
+    {
+        stats.pixelsTested += quick.covered;
+        return true;
+    }
+    const float uScale = static_cast<float>(tex->width) * (1 << kUvFrac);
+    const float vScale = static_cast<float>(tex->height) * (1 << kUvFrac);
+    const Plane u = plane(tri.v[0].uOverW * uScale, tri.v[1].uOverW * uScale, tri.v[2].uOverW * uScale);
+    const Plane v = plane(tri.v[0].vOverW * vScale, tri.v[1].vOverW * vScale, tri.v[2].vOverW * vScale);
+    // Perspective: a texture that does not step evenly does nearly so across
+    // a few pixels. The part of the triangle in its whole tile, whichever
+    // strip of it is drawn now, is cut into columns narrow enough that
+    // stepping evenly in each is out by no more than linearError, and each
+    // steps as the texture does in its middle.
+    int columns = 1;
+    Plane w{ 1.0f, 0.0f, 0.0f };
+    float left = 0.0f, wide = 0.0f, middleY = y0;
+    if (perspective)
+    {
+        const float wholeX = static_cast<float>(target.tileX - firstX);
+        const float wholeY = static_cast<float>(target.tileY - target.originY);
+        left = std::max(std::min(x0, std::min(x1, x2)), wholeX);
+        const float right = std::min(std::max(x0, std::max(x1, x2)), wholeX + static_cast<float>(m_TileWidth >> m_Shrink));
+        const float high = std::max(std::min(y0, std::min(y1, y2)), wholeY);
+        const float low =
+            std::min(std::max(y0, std::max(y1, y2)), wholeY + static_cast<float>(m_Config.tileSize >> m_Shrink));
+        middleY = (high + low) * 0.5f;
+        w = plane(tri.v[0].invW, tri.v[1].invW, tri.v[2].invW);
+        const float middleX = (left + right) * 0.5f;
+        const float here = w.at + w.x * (middleX - x0) + w.y * (middleY - y0);
+        if (!(here > 0.0f))
+        {
+            return false;
+        }
+        const float over = Reciprocal(here);
+        const float uHere = (u.at + u.x * (middleX - x0) + u.y * (middleY - y0)) * over;
+        const float vHere = (v.at + v.x * (middleX - x0) + v.y * (middleY - y0)) * over;
+        const float stepX = std::max(std::fabs(u.x - uHere * w.x), std::fabs(v.x - vHere * w.x)) * over;
+        const float stepY = std::max(std::fabs(u.y - uHere * w.y), std::fabs(v.y - vHere * w.y)) * over;
+        const float halfX = (right - left) * 0.5f, halfY = (low - high) * 0.5f;
+        const float turnX = std::fabs(w.x) * over, turnY = std::fabs(w.y) * over;
+        const float most = m_Config.linearError * (1 << kUvFrac);
+        // How far out at a corner: how much w changes from the middle times
+        // how far the texture goes.
+        constexpr int kMostColumns = 8;
+        float half = halfX;
+        while ((turnX * half + turnY * halfY) * (stepX * half + stepY * halfY) > most)
+        {
+            if (++columns > kMostColumns)
+            {
+                return false;
+            }
+            half = halfX / static_cast<float>(columns);
+        }
+        wide = (right - left) / static_cast<float>(columns);
+    }
+
+    // Rows from the first one seen, whose place in the tile this is.
+    const int row = static_cast<int>((quick.depth - target.depth) / target.depthStride);
+    const int lastX = quick.toX;
+    const uint32_t covered = quick.covered;
+    uint32_t written = 0;
+    for (int column = 0; column < columns; ++column)
+    {
+        const float columnX = left + wide * static_cast<float>(column);
+        quick.fromX = column == 0 ? 0 : std::max(0, FloorToInt(columnX));
+        quick.toX = column == columns - 1
+                        ? lastX
+                        : std::min(lastX, FloorToInt(left + wide * static_cast<float>(column + 1)) - 1);
+        // The texture's value and steps at a pixel of the column's middle,
+        // and in whole numbers from there.
+        const int atX = FloorToInt(perspective ? columnX + wide * 0.5f : x0), atY = FloorToInt(middleY);
+        const float offX = static_cast<float>(atX) + 0.5f - x0, offY = static_cast<float>(atY) + 0.5f - y0;
+        float uAt = u.at + u.x * offX + u.y * offY, vAt = v.at + v.x * offX + v.y * offY;
+        float uX = u.x, uY = u.y, vX = v.x, vY = v.y;
+        if (perspective)
+        {
+            const float over = Reciprocal(w.at + w.x * offX + w.y * offY);
+            uAt *= over;
+            vAt *= over;
+            uX = (uX - uAt * w.x) * over;
+            uY = (uY - uAt * w.y) * over;
+            vX = (vX - vAt * w.x) * over;
+            vY = (vY - vAt * w.y) * over;
+        }
+        constexpr float kFits = 1.0e9f;
+        if (!within(uX, uY, uAt * 0.5f, kFits) || !within(vX, vY, vAt * 0.5f, kFits))
+        {
+            // Turned too steeply for the numbers: the other loop's, which
+            // finds what the columns before drew and leaves it.
+            stats.pixelsWritten += written;
+            return false;
+        }
+        auto whole = [](float f) { return static_cast<uint32_t>(static_cast<int32_t>(f)); };
+        quick.uX = whole(uX);
+        quick.uY = whole(uY);
+        quick.vX = whole(vX);
+        quick.vY = whole(vY);
+        const uint32_t acrossTo = static_cast<uint32_t>(-atX), downTo = static_cast<uint32_t>(row - atY);
+        quick.u = whole(uAt) + quick.uX * acrossTo + quick.uY * downTo;
+        quick.v = whole(vAt) + quick.vX * acrossTo + quick.vY * downTo;
+        written += DrawQuick(quick, m_Format, target.pixelBytes, shift);
+    }
+    stats.pixelsTested += columns > 1 ? covered + written : quick.covered;
+    stats.pixelsWritten += written;
+    return true;
+}
+
+namespace
+{
+/// The first row whose middle is at a height, in 28.4, or below it.
+inline int RowAt(int32_t y)
+{
+    return static_cast<int>((y + kSubScale / 2 - 1) >> kSubBits);
+}
+/// How far past where a side's rounding puts it a row reaches, in 16.16
+/// (FillQuick).
+constexpr int32_t kQuickOut = 1200;
+}  // namespace
+
+bool Raster3D::Prepare(RasterTri& tri) const
+{
+    const int count = tri.four ? 4 : 3;
+    const float cornerX[4] = { tri.v[0].x, tri.v[1].x, tri.four ? tri.x3 : tri.v[2].x, tri.v[2].x };
+    const float cornerY[4] = { tri.v[0].y, tri.v[1].y, tri.four ? tri.y3 : tri.v[2].y, tri.v[2].y };
+    // Within what 28.4 holds in 16 bits, and depths a whole step inside
+    // their range.
+    constexpr float kFar = 2000.0f, kDeep = 0.9997f;
+    for (int i = 0; i < count; ++i)
+    {
+        if (!(std::fabs(cornerX[i]) < kFar) || !(std::fabs(cornerY[i]) < kFar))
+        {
+            return false;
+        }
+    }
+    for (const TriVertex& v : tri.v)
+    {
+        if (!(std::fabs(v.z) < kDeep))
+        {
+            return false;
+        }
+    }
+    const float x0 = tri.v[0].x, y0 = tri.v[0].y;
+    const float bx = tri.v[1].x - x0, by = tri.v[1].y - y0, cx = tri.v[2].x - x0, cy = tri.v[2].y - y0;
+    const float area = bx * cy - cx * by;
+    if (area == 0.0f)
+    {
+        return false;
+    }
+    const float inverse = Reciprocal(area);
+    const float acrossB = cy * inverse, acrossC = by * inverse, downB = cx * inverse, downC = bx * inverse;
+    // From the pixel the first corner is in: whole numbers from there on.
+    const int atX = FloorToInt(x0), atY = FloorToInt(y0);
+    const float offX = static_cast<float>(atX) + 0.5f - x0, offY = static_cast<float>(atY) + 0.5f - y0;
+    bool fits = true;
+    auto plane = [&](float a, float b, float c, uint32_t& first, uint32_t& across, uint32_t& down)
+    {
+        b -= a;
+        c -= a;
+        const float stepX = b * acrossB - c * acrossC, stepY = c * downC - b * downB;
+        const float at = a + stepX * offX + stepY * offY;
+        constexpr float kFits = 1.0e9f;
+        if (!(std::fabs(stepX) < kFits) || !(std::fabs(stepY) < kFits) || !(std::fabs(at) < 2.0f * kFits))
+        {
+            fits = false;
+            return;
+        }
+        across = static_cast<uint32_t>(static_cast<int32_t>(stepX));
+        down = static_cast<uint32_t>(static_cast<int32_t>(stepY));
+        first = static_cast<uint32_t>(static_cast<int32_t>(at)) - across * static_cast<uint32_t>(atX) -
+                down * static_cast<uint32_t>(atY);
+    };
+    Prepared ready;
+    const Texture3D& tex = *m_Materials[tri.materialIndex].texture;
+    constexpr float kDepthScale = static_cast<float>(kDepthMax) * 0.5f * (1 << kDepthFrac);
+    const float uScale = static_cast<float>(tex.width) * (1 << kUvFrac);
+    const float vScale = static_cast<float>(tex.height) * (1 << kUvFrac);
+    plane(tri.v[0].z * kDepthScale + kDepthScale, tri.v[1].z * kDepthScale + kDepthScale,
+          tri.v[2].z * kDepthScale + kDepthScale, ready.z, ready.zX, ready.zY);
+    plane(tri.v[0].uOverW * uScale, tri.v[1].uOverW * uScale, tri.v[2].uOverW * uScale, ready.u, ready.uX, ready.uY);
+    plane(tri.v[0].vOverW * vScale, tri.v[1].vOverW * vScale, tri.v[2].vOverW * vScale, ready.v, ready.vX, ready.vY);
+    if (!fits)
+    {
+        return false;
+    }
+    int top = 0, bottom = 0;
+    for (int i = 0; i < count; ++i)
+    {
+        // Above zero first, where a cast rounds down.
+        constexpr float kUp = 2048.0f * kSubScale;
+        ready.x[i] = static_cast<int16_t>(static_cast<int32_t>(cornerX[i] * kSubScale + (kUp + 0.5f)) -
+                                          static_cast<int32_t>(kUp));
+        ready.y[i] = static_cast<int16_t>(static_cast<int32_t>(cornerY[i] * kSubScale + (kUp + 0.5f)) -
+                                          static_cast<int32_t>(kUp));
+        top = ready.y[i] < ready.y[top] ? i : top;
+        bottom = ready.y[i] > ready.y[bottom] ? i : bottom;
+    }
+    for (int i = 0; i < count; ++i)
+    {
+        const int next = i + 1 == count ? 0 : i + 1;
+        const int32_t down = ready.y[next] - ready.y[i];
+        ready.step[i] = down == 0 ? 0
+                                  : static_cast<int32_t>(static_cast<float>(ready.x[next] - ready.x[i]) * 65536.0f *
+                                                         Reciprocal(static_cast<float>(down)));
+    }
+    tri.ready = ready;
+    tri.top = static_cast<uint8_t>(top);
+    tri.bottom = static_cast<uint8_t>(bottom);
+    tri.prepared = true;
+    return true;
+}
+
+void Raster3D::FillPrepared(const RasterTri& tri, int maxX, int maxY, const TileTarget& target, RasterStats& stats)
+{
+    const Prepared& p = tri.ready;
+    const int count = tri.four ? 4 : 3;
+    const int start = std::max(target.originY, RowAt(p.y[tri.top]));
+    const int stop = std::min(maxY + 1, RowAt(p.y[tri.bottom]));
+    if (start >= stop)
+    {
+        return;
+    }
+    // As in FillQuick: a checkerboard's pixel k of a row is at 2k + aside
+    // from the target's first.
+    const int shift = target.checkerboard ? 1 : 0;
+    const int firstX = target.originX * (1 << shift) - shift;
+    const int32_t left = firstX * kSubScale;
+    // Beside the tile, an edge with all of it past it says so: down each
+    // side, the rows' ends at the same time.
+    const int32_t wide = ((maxX - target.originX + 1) << shift) * kSubScale;
+    const int32_t above = target.originY * kSubScale, high = (maxY + 1 - target.originY) * kSubScale;
+    struct Side
+    {
+        int at;
+        int until;
+        int32_t x, step;
+    };
+    Side sides[2] = { { tri.top, start, 0, 0 }, { tri.top, start, 0, 0 } };
+    QuickTriangle quick;
+    int pieces = 0;
+    for (int row = start; row < stop && pieces < 3;)
+    {
+        for (int right = 0; right < 2; ++right)
+        {
+            Side& side = sides[right];
+            while (side.until <= row && side.at != tri.bottom)
+            {
+                const int from = side.at;
+                const int to = right ? (from + 1 == count ? 0 : from + 1) : (from == 0 ? count : from) - 1;
+                side.at = to;
+                side.until = std::min(stop, RowAt(p.y[to]));
+                if (side.until <= row)
+                {
+                    continue;
+                }
+                const int32_t ax = p.x[from] - left, ay = p.y[from];
+                const int32_t x = p.x[to] - p.x[from], y = p.y[to] - ay, inY = ay - above;
+                if (right ? x * ((x > 0 ? high : 0) - inY) + y * (ax + 1) < 0
+                          : x * ((x > 0 ? 0 : high) - inY) - y * (wide - ax + 1) > 0)
+                {
+                    return;
+                }
+                // Where it crosses the middle of the row, from its upper end.
+                side.step = p.step[right ? from : to];
+                const int first = RowAt(ay);
+                const int32_t in = first * kSubScale + kSubScale / 2 - ay;
+                side.x = static_cast<int32_t>(
+                    static_cast<uint32_t>(ax * (65536 / kSubScale) - 0x8000) +
+                    static_cast<uint32_t>(static_cast<int32_t>((static_cast<int64_t>(side.step) * in) >> kSubBits)) +
+                    static_cast<uint32_t>(side.step) * static_cast<uint32_t>(row - first));
+            }
+        }
+        const int end = std::min(sides[0].until, sides[1].until);
+        if (end <= row)
+        {
+            break;
+        }
+        quick.pieces[pieces++] = { sides[0].x + 0xFFFF - kQuickOut, sides[0].step, sides[1].x + kQuickOut - 1,
+                                   sides[1].step, end - row };
+        for (Side& side : sides)
+        {
+            side.x = static_cast<int32_t>(static_cast<uint32_t>(side.x) +
+                                          static_cast<uint32_t>(side.step) * static_cast<uint32_t>(end - row));
+        }
+        row = end;
+    }
+    const int down = start - target.originY;
+    quick.count = pieces;
+    quick.piece = 0;
+    quick.fromX = 0;
+    quick.toX = ((maxX - target.originX) << shift) + shift;
+    quick.aside = shift & ~start;
+    quick.colour = target.colour + static_cast<ptrdiff_t>(down) * target.colourStride;
+    quick.colourStep = target.colourStride;
+    quick.depth = target.depth + static_cast<ptrdiff_t>(down) * target.depthStride;
+    quick.depthStep = target.depthStride;
+    quick.covered = 0;
+    quick.zX = p.zX;
+    quick.zY = p.zY;
+    quick.z = p.z + p.zX * static_cast<uint32_t>(firstX) + p.zY * static_cast<uint32_t>(start);
+    if (!(shift != 0 ? FindQuickRow<1>(quick) : FindQuickRow<0>(quick)))
+    {
+        stats.pixelsTested += quick.covered;
+        return;
+    }
+    const uint32_t row = static_cast<uint32_t>(target.originY + (quick.depth - target.depth) / target.depthStride);
+    quick.tex = m_Materials[tri.materialIndex].texture;
+    quick.uX = p.uX;
+    quick.uY = p.uY;
+    quick.vX = p.vX;
+    quick.vY = p.vY;
+    quick.u = p.u + p.uX * static_cast<uint32_t>(firstX) + p.uY * row;
+    quick.v = p.v + p.vX * static_cast<uint32_t>(firstX) + p.vY * row;
+    stats.pixelsWritten += DrawQuick(quick, m_Format, target.pixelBytes, shift);
+    stats.pixelsTested += quick.covered;
+}
+
+namespace
+{
+/// `over` parts in 256 of `b`, the rest of `a`: a byte a channel.
+inline uint32_t Mixed(uint32_t a, uint32_t b, uint32_t over)
+{
+    const uint32_t even = a & 0x00FF00FFu, odd = (a >> 8) & 0x00FF00FFu;
+    return ((even + ((((b & 0x00FF00FFu) - even) * over) >> 8)) & 0x00FF00FFu) |
+           (((odd + (((((b >> 8) & 0x00FF00FFu) - odd) * over) >> 8)) & 0x00FF00FFu) << 8);
+}
+
+/// Along one edge, a step for each pixel of its longer way: of the two pixels
+/// on either side of it, the one it runs through takes in the other, by how
+/// much of it is across the edge.
+struct EdgeWalk
+{
+    uint8_t* colour;
+    uint16_t* depth;
+    // From one step to the next, and to the next pixel across: of the colour,
+    // in bytes.
+    ptrdiff_t colourOn, depthOn, colourAcross, depthAcross;
+    // Where the edge is across, in 16.16 of a pixel, and how that steps.
+    int32_t at, step;
+    int count;
+    // The pixels across there are.
+    int across;
+    // -1 where outside is before the edge, 1 where past it.
+    int outside;
+    // The triangle's depth at the first pixel across of the first step.
+    uint32_t z, zOn, zAcross;
+};
+
+/// `over` parts in 256 of the pixel at `b` into the one at `a`.
+template <int kBytes>
+inline void MixInto(uint8_t* a, const uint8_t* b, uint32_t over)
+{
+    if constexpr (kBytes == 4)
+    {
+        auto* const to = reinterpret_cast<uint32_t*>(a);
+        *to = Mixed(*to, *reinterpret_cast<const uint32_t*>(b), over);
+    }
+    else
+    {
+        for (int c = 0; c < kBytes; ++c)
+        {
+            a[c] = static_cast<uint8_t>(a[c] + (((static_cast<int32_t>(b[c]) - a[c]) * static_cast<int32_t>(over)) >> 8));
+        }
+    }
+}
+
+template <int kBytes>
+DEKI_OWN_LOOP void Smooth(const EdgeWalk& e)
+{
+    // How far off a depth worked out in another order may be.
+    constexpr int32_t kNear = 6;
+    int32_t at = e.at;
+    uint32_t z = e.z;
+    uint8_t* colour = e.colour;
+    uint16_t* depth = e.depth;
+    for (int i = 0; i < e.count; ++i, at += e.step, z += e.zOn, colour += e.colourOn, depth += e.depthOn)
+    {
+        // The last middle before the edge, or the first past it.
+        const int32_t half = at - 0x8000;
+        const int out = e.outside < 0 ? (half - 1) >> 16 : (half + 0xFFFF) >> 16;
+        const int in = out - e.outside;
+        if (out < 0 || in < 0 || out >= e.across || in >= e.across)
+        {
+            continue;
+        }
+        const int32_t away = e.outside < 0 ? half - out * 65536 : out * 65536 - half;
+        const int32_t zIn = static_cast<int32_t>(z + e.zAcross * static_cast<uint32_t>(in)) >> kDepthFrac;
+        const int32_t zOut = static_cast<int32_t>(z + e.zAcross * static_cast<uint32_t>(out)) >> kDepthFrac;
+        // Only where the triangle is what shows inside, and what is outside is
+        // behind it: not nearer, and not the same surface going on.
+        const int32_t behind = static_cast<int32_t>(depth[out * e.depthAcross]) - zOut;
+        if (behind <= kNear || std::abs(static_cast<int32_t>(depth[in * e.depthAcross]) - zIn) > kNear)
+        {
+            continue;
+        }
+        uint8_t* const outer = colour + out * e.colourAcross;
+        uint8_t* const inner = colour + in * e.colourAcross;
+        if (away < 0x8000)
+        {
+            MixInto<kBytes>(outer, inner, static_cast<uint32_t>(0x8000 - away) >> 8);
+        }
+        else
+        {
+            MixInto<kBytes>(inner, outer, static_cast<uint32_t>(away - 0x8000) >> 8);
+        }
+    }
+}
+}  // namespace
+
+void Raster3D::SmoothEdges(const RasterTri& tri, int maxX, int maxY, const TileTarget& target) const
+{
+    const int count = tri.four ? 4 : 3;
+    int32_t x[4], y[4];
+    uint32_t z, zX, zY;
+    if (tri.prepared)
+    {
+        const Prepared& p = tri.ready;
+        for (int i = 0; i < count; ++i)
+        {
+            x[i] = p.x[i] - target.originX * kSubScale;
+            y[i] = p.y[i] - target.originY * kSubScale;
+        }
+        zX = p.zX;
+        zY = p.zY;
+        z = p.z + zX * static_cast<uint32_t>(target.originX) + zY * static_cast<uint32_t>(target.originY);
+    }
+    else
+    {
+        const float left = static_cast<float>(target.originX), top = static_cast<float>(target.originY);
+        const float cornerX[4] = { tri.v[0].x, tri.v[1].x, tri.four ? tri.x3 : tri.v[2].x, tri.v[2].x };
+        const float cornerY[4] = { tri.v[0].y, tri.v[1].y, tri.four ? tri.y3 : tri.v[2].y, tri.v[2].y };
+        for (int i = 0; i < count; ++i)
+        {
+            const float cx = (cornerX[i] - left) * kSubScale, cy = (cornerY[i] - top) * kSubScale;
+            if (!(std::fabs(cx) < 16000.0f) || !(std::fabs(cy) < 16000.0f))
+            {
+                return;
+            }
+            x[i] = FloorToInt(cx + 0.5f);
+            y[i] = FloorToInt(cy + 0.5f);
+        }
+        const float x0 = tri.v[0].x, y0 = tri.v[0].y;
+        const float bx = tri.v[1].x - x0, by = tri.v[1].y - y0, cx = tri.v[2].x - x0, cy = tri.v[2].y - y0;
+        const float area = bx * cy - cx * by;
+        if (area == 0.0f)
+        {
+            return;
+        }
+        const float over = Reciprocal(area);
+        constexpr float kScale = static_cast<float>(kDepthMax) * 0.5f * (1 << kDepthFrac);
+        const float a = tri.v[0].z * kScale + kScale, b = (tri.v[1].z - tri.v[0].z) * kScale,
+                    c = (tri.v[2].z - tri.v[0].z) * kScale;
+        const float stepX = (b * cy - c * by) * over, stepY = (c * bx - b * cx) * over;
+        const float at = a + stepX * (left + 0.5f - x0) + stepY * (top + 0.5f - y0);
+        if (!(std::fabs(stepX) < 1.0e9f) || !(std::fabs(stepY) < 1.0e9f) || !(std::fabs(at) < 2.0e9f))
+        {
+            return;
+        }
+        zX = static_cast<uint32_t>(static_cast<int32_t>(stepX));
+        zY = static_cast<uint32_t>(static_cast<int32_t>(stepY));
+        z = static_cast<uint32_t>(static_cast<int32_t>(at));
+    }
+    const int wide = maxX - target.originX + 1, high = maxY - target.originY + 1;
+    const ptrdiff_t bytes = target.pixelBytes;
+    for (int i = 0; i < count; ++i)
+    {
+        const int next = i + 1 == count ? 0 : i + 1;
+        const int32_t dx = x[next] - x[i], dy = y[next] - y[i];
+        // The corners go around with what is inside on their right.
+        const bool level = std::abs(dx) >= std::abs(dy);
+        const int32_t along = level ? dx : dy, across = level ? dy : dx;
+        if (along == 0)
+        {
+            continue;
+        }
+        const int from = along > 0 ? i : next, to = along > 0 ? next : i;
+        const int32_t* const on = level ? x : y;
+        const int32_t* const aside = level ? y : x;
+        const int first = std::max(0, RowAt(on[from]));
+        const int past = std::min(level ? wide : high, RowAt(on[to]));
+        const int most = level ? high : wide;
+        if (first >= past || std::max(aside[from], aside[to]) < -kSubScale ||
+            std::min(aside[from], aside[to]) > (most + 1) * kSubScale)
+        {
+            continue;
+        }
+        EdgeWalk e;
+        const float slope = static_cast<float>(across) * Reciprocal(static_cast<float>(along));
+        e.step = static_cast<int32_t>(slope * 65536.0f);
+        e.at = static_cast<int32_t>(
+            (static_cast<float>(aside[from]) +
+             slope * static_cast<float>(first * kSubScale + kSubScale / 2 - on[from])) *
+            (65536.0f / kSubScale));
+        e.count = past - first;
+        e.across = most;
+        e.outside = level ? (dx > 0 ? -1 : 1) : (dy > 0 ? 1 : -1);
+        if (level)
+        {
+            e.colour = target.colour + first * bytes;
+            e.depth = target.depth + first;
+            e.colourOn = bytes;
+            e.depthOn = 1;
+            e.colourAcross = target.colourStride;
+            e.depthAcross = target.depthStride;
+            e.z = z + zX * static_cast<uint32_t>(first);
+            e.zOn = zX;
+            e.zAcross = zY;
+        }
+        else
+        {
+            e.colour = target.colour + first * target.colourStride;
+            e.depth = target.depth + first * target.depthStride;
+            e.colourOn = target.colourStride;
+            e.depthOn = target.depthStride;
+            e.colourAcross = bytes;
+            e.depthAcross = 1;
+            e.z = z + zY * static_cast<uint32_t>(first);
+            e.zOn = zY;
+            e.zAcross = zX;
+        }
+        if (bytes == 4)
+        {
+            Smooth<4>(e);
+        }
+        else
+        {
+            Smooth<3>(e);
+        }
+    }
+}
+
+DEKI_FAST_ATTR void Raster3D::FillTriangleInTile(const RasterTri& tri, int maxX, int maxY, const TileTarget& target,
+                                                 float shiftX, float shiftY, RasterStats& stats)
+{
+    {
+        const bool quick = FillQuick(tri, maxX, maxY, target, shiftX, shiftY, stats);
+        if (quick)
+        {
+            return;
+        }
+        if (tri.four)
+        {
+            // Its two halves, the second's far corner worked out.
+            RasterTri half = tri;
+            half.four = false;
+            FillTriangleInTile(half, maxX, maxY, target, shiftX, shiftY, stats);
+            const TriVertex a = tri.v[0], b = tri.v[1], c = tri.v[2];
+            const float over =
+                Reciprocal((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y));
+            const float x = tri.x3 - a.x, y = tri.y3 - a.y;
+            const float toB = (x * (c.y - a.y) - (c.x - a.x) * y) * over;
+            const float toC = ((b.x - a.x) * y - x * (b.y - a.y)) * over;
+            auto there = [toB, toC](float at0, float at1, float at2)
+            { return at0 + (at1 - at0) * toB + (at2 - at0) * toC; };
+            half.v[0] = { tri.x3,
+                          tri.y3,
+                          there(a.invW, b.invW, c.invW),
+                          there(a.z, b.z, c.z),
+                          there(a.uOverW, b.uOverW, c.uOverW),
+                          there(a.vOverW, b.vOverW, c.vOverW) };
+            half.v[1] = c;
+            half.v[2] = b;
+            FillTriangleInTile(half, maxX, maxY, target, shiftX, shiftY, stats);
+            return;
+        }
+    }
     const int minX = target.originX;
     const int minY = target.originY;
+    // A checkerboard's rows hold every other pixel, the odd ones from one
+    // before: pixel k of row y lies at 2k - (y & 1).
+    const int across = target.checkerboard ? 2 : 1;
+    const int firstX = minX * across - (across - 1);
     TriVertex v0 = tri.v[0];
     TriVertex v1 = tri.v[1];
     TriVertex v2 = tri.v[2];
@@ -2195,8 +4022,8 @@ void Raster3D::FillTriangleInTile(const RasterTri& tri, int maxX, int maxY, cons
     const float hiX = std::max(v0.x, std::max(v1.x, v2.x));
     const float loY = std::min(v0.y, std::min(v1.y, v2.y));
     const float hiY = std::max(v0.y, std::max(v1.y, v2.y));
-    int bMinX = std::max(minX, FloorToInt(loX));
-    int bMaxX = std::min(maxX, CeilToInt(hiX));
+    int bMinX = std::max(firstX, FloorToInt(loX));
+    int bMaxX = std::min(maxX * across, CeilToInt(hiX));
     int bMinY = std::max(minY, FloorToInt(loY));
     int bMaxY = std::min(maxY, CeilToInt(hiY));
     if (bMinX > bMaxX || bMinY > bMaxY)
@@ -2207,9 +4034,11 @@ void Raster3D::FillTriangleInTile(const RasterTri& tri, int maxX, int maxY, cons
     // A floor rather than lrint: lrint honours the current rounding mode, so
     // it stays a libm call.
     auto fixed = [](float f) { return static_cast<int32_t>(FloorToInt(f * kSubScale + 0.5f)); };
-    const int32_t x0 = fixed(v0.x), y0 = fixed(v0.y);
-    const int32_t x1 = fixed(v1.x), y1 = fixed(v1.y);
-    const int32_t x2 = fixed(v2.x), y2 = fixed(v2.y);
+    // From the target's first pixel, so what is on the screen is near.
+    const int32_t left = firstX * kSubScale, above = minY * kSubScale;
+    const int32_t x0 = fixed(v0.x) - left, y0 = fixed(v0.y) - above;
+    const int32_t x1 = fixed(v1.x) - left, y1 = fixed(v1.y) - above;
+    const int32_t x2 = fixed(v2.x) - left, y2 = fixed(v2.y) - above;
 
     // Edge functions, evaluated at the centre of the first pixel and stepped
     // by adds from there. One pixel is kSubScale in 28.4.
@@ -2217,10 +4046,7 @@ void Raster3D::FillTriangleInTile(const RasterTri& tri, int maxX, int maxY, cons
     const int32_t a12 = y1 - y2, b12 = x2 - x1;
     const int32_t a20 = y2 - y0, b20 = x0 - x2;
 
-    const int32_t px = bMinX * kSubScale + kSubScale / 2;
-    const int32_t py = bMinY * kSubScale + kSubScale / 2;
-
-    // A triangle within 512 pixels of the origin, as one on screen is, has
+    // A triangle within 512 pixels of its tile, as one on screen is, has
     // edge values well inside 32 bits (corner differences under 2^14 in
     // 28.4, products under 2^28), so its setup and walk need no 64-bit
     // arithmetic, which a 32-bit core does in several instructions each. One
@@ -2237,18 +4063,15 @@ void Raster3D::FillTriangleInTile(const RasterTri& tri, int maxX, int maxY, cons
         return static_cast<int64_t>(bx - ax) * (py - ay) - static_cast<int64_t>(by - ay) * (px - ax);
     };
 
-    int64_t rowE0 = edge(x1, y1, x2, y2, px, py);  // weight of v0
-    int64_t rowE1 = edge(x2, y2, x0, y0, px, py);  // weight of v1
-    int64_t rowE2 = edge(x0, y0, x1, y1, px, py);  // weight of v2
-
     // dE/dpx is A, dE/dpy is B, both scaled by one pixel in 28.4. E0 is the
-    // edge opposite v0, so it steps with the v1->v2 edge, and so on round.
-    const int64_t stepX0 = static_cast<int64_t>(a12) * kSubScale;
-    const int64_t stepY0 = static_cast<int64_t>(b12) * kSubScale;
-    const int64_t stepX1 = static_cast<int64_t>(a20) * kSubScale;
-    const int64_t stepY1 = static_cast<int64_t>(b20) * kSubScale;
-    const int64_t stepX2 = static_cast<int64_t>(a01) * kSubScale;
-    const int64_t stepY2 = static_cast<int64_t>(b01) * kSubScale;
+    // edge opposite v0, so it steps with the v1->v2 edge, and so on round. A
+    // step is to the next pixel held, and to the next row of its kind.
+    const int64_t stepX0 = static_cast<int64_t>(a12) * (kSubScale * across);
+    const int64_t stepY0 = static_cast<int64_t>(b12) * (kSubScale * across);
+    const int64_t stepX1 = static_cast<int64_t>(a20) * (kSubScale * across);
+    const int64_t stepY1 = static_cast<int64_t>(b20) * (kSubScale * across);
+    const int64_t stepX2 = static_cast<int64_t>(a01) * (kSubScale * across);
+    const int64_t stepY2 = static_cast<int64_t>(b01) * (kSubScale * across);
 
     const float area2 = (v1.x - v0.x) * (v2.y - v0.y) - (v2.x - v0.x) * (v1.y - v0.y);
     if (area2 == 0.0f)
@@ -2257,15 +4080,19 @@ void Raster3D::FillTriangleInTile(const RasterTri& tri, int maxX, int maxY, cons
     }
     const float invArea = Reciprocal(area2);
 
-    const Gradient gInvW = MakeGradient(v0.invW, v1.invW, v2.invW, v0.x, v0.y, v1.x, v1.y, v2.x, v2.y, invArea);
+    Gradient gInvW = MakeGradient(v0.invW, v1.invW, v2.invW, v0.x, v0.y, v1.x, v1.y, v2.x, v2.y, invArea);
     const Gradient gZ = MakeGradient(v0.z, v1.z, v2.z, v0.x, v0.y, v1.x, v1.y, v2.x, v2.y, invArea);
     // Perspective-correct interpolates u/w and v/w, which are linear in screen
     // space, and divides back at the span endpoints. Affine interpolates u and
     // v directly, which are not: that error is the PlayStation-era warp, and
     // it grows with the triangle's screen size.
-    const bool affine = !m_Config.perspectiveCorrect;
-    auto vertexU = [](const TriVertex& v) { return v.invW != 0.0f ? v.uOverW / v.invW : 0.0f; };
-    auto vertexV = [](const TriVertex& v) { return v.invW != 0.0f ? v.vOverW / v.invW : 0.0f; };
+    const bool affine = !m_Config.perspectiveCorrect || tri.linear;
+    // A linear triangle's corners hold u and v themselves already.
+    const bool divide = !tri.linear;
+    auto vertexU = [divide](const TriVertex& v)
+    { return !divide ? v.uOverW : v.invW != 0.0f ? v.uOverW / v.invW : 0.0f; };
+    auto vertexV = [divide](const TriVertex& v)
+    { return !divide ? v.vOverW : v.invW != 0.0f ? v.vOverW / v.invW : 0.0f; };
 
     const Gradient gU =
         affine ? MakeGradient(vertexU(v0), vertexU(v1), vertexU(v2), v0.x, v0.y, v1.x, v1.y, v2.x, v2.y, invArea)
@@ -2317,7 +4144,7 @@ void Raster3D::FillTriangleInTile(const RasterTri& tri, int maxX, int maxY, cons
     span.wShift = wShift;
     span.depthTest = m_Config.depthTest;
     span.depthWrite = m_Config.depthWrite;
-    const SpanFn fill = ChooseSpan(kind, m_Format, span);
+    const SpanFn fill = ChooseSpan(kind, m_Format, span, m_Format == Deki::ColorFormat::RGB888 && target.pixelBytes == 4);
     // Texels in 16.16 per unit of u and v. The width times 2^16 is exact, so
     // this is the product it was when the span multiplied by each in turn.
     const float uScale = textured ? static_cast<float>(tex->width) * (1 << kUvFrac) : 0.0f;
@@ -2330,13 +4157,15 @@ void Raster3D::FillTriangleInTile(const RasterTri& tri, int maxX, int maxY, cons
     // keeps only the base and the step of each, which the FPU's registers
     // hold, where the whole gradients of all four did not and were read back
     // from the stack every span.
-    auto scaled = [](Gradient g, float k, float offset)
+    auto scaled = [across](Gradient g, float k, float offset)
     {
         g.at0 = g.at0 * k + offset;
-        g.dx *= k;
+        g.dx *= k * static_cast<float>(across);
         g.dy *= k;
         return g;
     };
+    // Along a row, per pixel held.
+    gInvW.dx *= static_cast<float>(across);
     constexpr float kDepthScale = static_cast<float>(kDepthMax) * 0.5f * (1 << kDepthFrac);
     constexpr float kDepthTop = static_cast<float>(kDepthMax) * (1 << kDepthFrac);
     const Gradient sU = scaled(gU, uScale, 0.0f);
@@ -2359,31 +4188,32 @@ void Raster3D::FillTriangleInTile(const RasterTri& tri, int maxX, int maxY, cons
         return static_cast<int32_t>(d);
     };
 
-    // The edge walk adds three edge values per pixel. A 32-bit core takes
-    // several instructions for a 64-bit add, so it walks in 32 bits wherever
-    // the values over this tile's part of the triangle fit, which is any
-    // triangle near the screen's size; only one reaching far off-screen needs
-    // 64. The values are linear, so the corners of the walk bound them (the
-    // walk steps once past its last pixel and row).
-    const int64_t spanX = bMaxX - bMinX + 1;
-    const int64_t spanY = bMaxY - bMinY + 1;
-    auto fits32 = [&](int64_t start, int64_t stepX, int64_t stepY)
+    // Without perspective every step is the same for the whole triangle, so
+    // a row is one span and works out no more than where it starts. In
+    // integers from the pixel its first corner is in, so where a tile or a
+    // strip begins makes no difference. The depth is kept off the ends of its
+    // range by more than those can be out.
+    auto stepFits = [](const Gradient& g)
+    { return std::fabs(g.dx) < 5.0e8f && std::fabs(g.dy) < 5.0e8f && std::fabs(g.at0) < 5.0e8f; };
+    auto wellIn = [&](float ndcZ)
     {
-        for (int64_t cx : { int64_t(0), spanX })
-        {
-            for (int64_t cy : { int64_t(0), spanY })
-            {
-                const int64_t value = start + cx * stepX + cy * stepY;
-                if (value <= INT32_MIN || value > INT32_MAX)
-                {
-                    return false;
-                }
-            }
-        }
-        return stepX > INT32_MIN && stepX <= INT32_MAX && stepY > INT32_MIN && stepY <= INT32_MAX;
+        const float d = ndcZ * kDepthScale + kDepthScale;
+        return d >= 8.0f * (1 << kDepthFrac) && d <= kDepthTop - 8.0f * (1 << kDepthFrac);
     };
-    const bool walk32 =
-        small || (fits32(rowE0, stepX0, stepY0) && fits32(rowE1, stepX1, stepY1) && fits32(rowE2, stepX2, stepY2));
+    const bool even = small && (tri.linear || !textured) && wellIn(v0.z) && wellIn(v1.z) && wellIn(v2.z) &&
+                      stepFits(sU) && stepFits(sV) && stepFits(sZ);
+    const int fromRow = even ? FloorToInt(v0.y) : 0;
+    const int fromX = even ? FloorToInt(v0.x) / across : 0;
+    uint32_t uRow = 0, vRow = 0, zRow = 0;
+    if (even)
+    {
+        span.du = static_cast<int32_t>(sU.dx);
+        span.dv = static_cast<int32_t>(sV.dx);
+        span.dz = static_cast<int32_t>(sZ.dx);
+        uRow = static_cast<uint32_t>(static_cast<int32_t>(sU.dy));
+        vRow = static_cast<uint32_t>(static_cast<int32_t>(sV.dy));
+        zRow = static_cast<uint32_t>(static_cast<int32_t>(sZ.dy));
+    }
 
     // The corners by height. A row above the middle one is bounded by the
     // two edges from the top corner, and a row from it down by the two to the
@@ -2405,6 +4235,68 @@ void Raster3D::FillTriangleInTile(const RasterTri& tri, int maxX, int maxY, cons
 
     uint32_t tested = 0;
     uint32_t written = 0;
+    // Every row, or a checkerboard's even ones and then its odd ones.
+    for (int odd = 0; odd < across; ++odd)
+    {
+    const int firstRow = bMinY + (across == 2 ? (bMinY ^ odd) & 1 : 0);
+    const int first = across == 2 ? std::max(minX, (bMinX + odd + 1) >> 1) : bMinX;
+    const int last = across == 2 ? std::min(maxX, (bMaxX + odd) >> 1) : bMaxX;
+    if (first > last || firstRow > bMaxY)
+    {
+        continue;
+    }
+    const int32_t px = (first * across - odd) * kSubScale + kSubScale / 2 - left;
+    const int32_t py = firstRow * kSubScale + kSubScale / 2 - above;
+    // Weight of v0
+    const int64_t rowE0 = edge(x1, y1, x2, y2, px, py);
+    // Weight of v1
+    const int64_t rowE1 = edge(x2, y2, x0, y0, px, py);
+    // Weight of v2
+    const int64_t rowE2 = edge(x0, y0, x1, y1, px, py);
+    // From the first corner to the middle of the pixel that would be held at
+    // 0, in pixels held.
+    const float fx = (0.5f - static_cast<float>(odd) - v0.x) / static_cast<float>(across);
+    // At pixel 0 of row 0
+    uint32_t uFrom = 0, vFrom = 0, zFrom = 0;
+    if (even)
+    {
+        const float fy = static_cast<float>(fromRow) + 0.5f - v0.y;
+        const float along = static_cast<float>(fromX) + fx;
+        auto start = [&](const Gradient& g, int32_t dx, uint32_t dy)
+        {
+            return static_cast<uint32_t>(static_cast<int32_t>(g.at0 + g.dy * fy + g.dx * along)) -
+                   static_cast<uint32_t>(dx) * static_cast<uint32_t>(fromX) - dy * static_cast<uint32_t>(fromRow);
+        };
+        uFrom = start(sU, span.du, uRow);
+        vFrom = start(sV, span.dv, vRow);
+        zFrom = start(sZ, span.dz, zRow);
+    }
+    // The edge walk adds three edge values per pixel. A 32-bit core takes
+    // several instructions for a 64-bit add, so it walks in 32 bits wherever
+    // the values over this tile's part of the triangle fit, which is any
+    // triangle near the screen's size; only one reaching far off-screen needs
+    // 64. The values are linear, so the corners of the walk bound them (the
+    // walk steps once past its last pixel and row).
+    const int64_t spanX = last - first + 1;
+    const int64_t spanY = bMaxY - bMinY + 1;
+    auto fits32 = [&](int64_t start, int64_t stepX, int64_t stepY)
+    {
+        for (int64_t cx : { int64_t(0), spanX })
+        {
+            for (int64_t cy : { int64_t(0), spanY })
+            {
+                const int64_t value = start + cx * stepX + cy * stepY;
+                if (value <= INT32_MIN || value > INT32_MAX)
+                {
+                    return false;
+                }
+            }
+        }
+        return stepX > INT32_MIN && stepX <= INT32_MAX && stepY > INT32_MIN && stepY <= INT32_MAX;
+    };
+    const bool walk32 =
+        small || (fits32(rowE0, stepX0, stepY0) && fits32(rowE1, stepX1, stepY1) && fits32(rowE2, stepX2, stepY2));
+
     auto walk = [&](auto zero)
     {
         using Edge = decltype(zero);
@@ -2422,7 +4314,7 @@ void Raster3D::FillTriangleInTile(const RasterTri& tri, int maxX, int maxY, cons
         const Edge stepXA = stepXOf[a], stepXB = stepXOf[b], stepXC = stepXOf[c];
         const Edge stepYA = stepYOf[a], stepYB = stepYOf[b], stepYC = stepYOf[c];
         int32_t rowY = py;  // the row centre, in 28.4
-        for (int row = bMinY; row <= bMaxY; ++row)
+        for (int row = firstRow; row <= bMaxY; row += across)
         {
             // This row's covered run, from the edges rather than by testing
             // each pixel of the box: each edge is linear in x, so where it is
@@ -2430,9 +4322,9 @@ void Raster3D::FillTriangleInTile(const RasterTri& tri, int maxX, int maxY, cons
             // so the run is the one stretch where they all are. Exactly the
             // pixels the test finds; a model of thin triangles has boxes that
             // are mostly empty.
-            int spanStart = bMinX;
-            int spanEnd = bMaxX;
-            const Edge last = static_cast<Edge>(bMaxX - bMinX);
+            int spanStart = first;
+            int spanEnd = last;
+            const Edge most = static_cast<Edge>(last - first);
             auto bound = [&](Edge start, Edge step)
             {
                 if (step > 0)
@@ -2440,12 +4332,12 @@ void Raster3D::FillTriangleInTile(const RasterTri& tri, int maxX, int maxY, cons
                     // Rises with x: from the first pixel where it reaches 0.
                     if (start < 0)
                     {
-                        Edge k = PixelsUpTo(-start, step, last);
-                        if (k <= last && k * step != -start)
+                        Edge k = PixelsUpTo(-start, step, most);
+                        if (k <= most && k * step != -start)
                         {
                             ++k;
                         }
-                        spanStart = k > last ? bMaxX + 1 : std::max(spanStart, bMinX + static_cast<int>(k));
+                        spanStart = k > most ? last + 1 : std::max(spanStart, first + static_cast<int>(k));
                     }
                 }
                 else if (step < 0)
@@ -2453,20 +4345,21 @@ void Raster3D::FillTriangleInTile(const RasterTri& tri, int maxX, int maxY, cons
                     // Falls with x: up to the last pixel still at or above 0.
                     if (start < 0)
                     {
-                        spanEnd = bMinX - 1;
+                        spanEnd = first - 1;
                     }
                     else
                     {
-                        const Edge k = PixelsUpTo(start, -step, last);
-                        if (k < last)
+                        const Edge k = PixelsUpTo(start, -step, most);
+                        if (k < most)
                         {
-                            spanEnd = std::min(spanEnd, bMinX + static_cast<int>(k));
+                            spanEnd = std::min(spanEnd, first + static_cast<int>(k));
                         }
                     }
                 }
                 else if (start < 0)
                 {
-                    spanEnd = bMinX - 1;  // level with the row and outside it
+                    // Level with the row and outside it
+                    spanEnd = first - 1;
                 }
             };
             bound(rowA, stepXA);
@@ -2482,16 +4375,30 @@ void Raster3D::FillTriangleInTile(const RasterTri& tri, int maxX, int maxY, cons
             {
                 // The row's values at x = 0, from which its spans step.
                 const float fy = static_cast<float>(row) + 0.5f - v0.y;
-                const float fx = 0.5f - v0.x;
                 const float baseW = gInvW.at0 + gInvW.dy * fy + gInvW.dx * fx;
                 const float baseU = sU.at0 + sU.dy * fy + sU.dx * fx;
                 const float baseV = sV.at0 + sV.dy * fy + sV.dx * fx;
                 const float baseZ = sZ.at0 + sZ.dy * fy + sZ.dx * fx;
                 uint8_t* const fbRow = target.colour + (row - minY) * target.colourStride -
-                                       static_cast<ptrdiff_t>(minX) * static_cast<ptrdiff_t>(m_BytesPerPixel);
+                                       static_cast<ptrdiff_t>(minX) * target.pixelBytes;
                 uint16_t* const depthRow =
                     target.depth + static_cast<ptrdiff_t>(row - minY) * target.depthStride - minX;
                 int runX = spanStart;
+                if (even)
+                {
+                    // The whole run at once, its steps the triangle's.
+                    const uint32_t down = static_cast<uint32_t>(row), x = static_cast<uint32_t>(runX);
+                    span.fbRow = fbRow;
+                    span.depthRow = depthRow;
+                    span.x0 = runX;
+                    span.x1 = spanEnd;
+                    span.u = static_cast<int32_t>(uFrom + uRow * down + static_cast<uint32_t>(span.du) * x);
+                    span.v = static_cast<int32_t>(vFrom + vRow * down + static_cast<uint32_t>(span.dv) * x);
+                    span.z = static_cast<int32_t>(zFrom + zRow * down + static_cast<uint32_t>(span.dz) * x);
+                    written += fill(span);
+                    tested += static_cast<uint32_t>(spanEnd - runX + 1);
+                    runX = spanEnd + 1;
+                }
                 while (runX <= spanEnd)
                 {
                     const int chunkEnd = std::min(runX + subdiv - 1, spanEnd);
@@ -2560,7 +4467,7 @@ void Raster3D::FillTriangleInTile(const RasterTri& tri, int maxX, int maxY, cons
             rowA += stepYA;
             rowB += stepYB;
             rowC += stepYC;
-            rowY += kSubScale;
+            rowY += kSubScale * across;
         }
     };
     if (walk32)
@@ -2570,6 +4477,7 @@ void Raster3D::FillTriangleInTile(const RasterTri& tri, int maxX, int maxY, cons
     else
     {
         walk(int64_t{});
+    }
     }
     stats.pixelsTested += tested;
     stats.pixelsWritten += written;

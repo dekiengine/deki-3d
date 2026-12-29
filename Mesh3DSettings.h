@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Deki3DAPI.h"
+#include "Mesh3DPixels.h"
 
 #include <deki/Component.h>
 #include <deki/reflection/Property.h>
@@ -106,6 +107,24 @@ public:
                  "about a tenth of the fill cost.")
     DEKI_EXPORT
     bool perspectiveCorrect = true;
+
+    DEKI_TOOLTIP("Software only: draws half of the pixels, as the squares of one colour of a chessboard, or a quarter "
+                 "of them, and works out the rest, with soft edges: far more frames of a picture that moves, on a small "
+                 "processor. The 2D stays sharp. A game may lower it as something starts to move and go back to All as "
+                 "it stops. Quarter is for a frame drawn in strips; any other draws half.")
+    DEKI_EXPORT
+    Mesh3DPixels pixels = Mesh3DPixels::All;
+
+    DEKI_TOOLTIP("Software only: smooths the stairs along edges, at a part of what several samples cost. For a screen "
+                 "of 24 or 32 bits a pixel, with all of its pixels drawn or a quarter: half has soft edges already.")
+    DEKI_EXPORT
+    bool smoothEdges = false;
+
+    DEKI_TOOLTIP("Software only: how far off, in texels, a texture may be to draw a small triangle without perspective, "
+                 "which is faster. 0.5 is not seen; 0 draws every triangle in perspective.")
+    DEKI_RANGE(0, 4)
+    DEKI_EXPORT
+    float linearError = 0.0f;
 
     DEKI_TOOLTIP("Round projected vertices to whole pixels, for the jitter of fixed-point era hardware.")
     DEKI_EXPORT

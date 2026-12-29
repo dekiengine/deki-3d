@@ -3,6 +3,7 @@
 #include "Deki3DAPI.h"
 #include "Raster3D.h"
 
+#include "deki-rendering/DekiRenderer.h"  // NextStrip
 #include "deki-rendering/RenderPass.h"
 
 // The camera the renderer draws through.
@@ -43,6 +44,10 @@ public:
                DekiRendering::RenderPassHooks::Execute | DekiRendering::RenderPassHooks::EndFrame;
     }
 
+    /// It draws objects with a Mesh; the others only tell it that 2D is next
+    /// (PreExecute).
+    bool WantsObject(Deki::Object* obj) const override;
+
     Mesh3DPass() = default;
     ~Mesh3DPass() override;
     Mesh3DPass(const Mesh3DPass&) = delete;
@@ -60,11 +65,88 @@ public:
     /// there: the GPU's, drawing into the display's frame, does not.
     bool WritesBuffer() const override { return false; }
 
+    /// In software it draws in strips: the meshes are transformed and their
+    /// triangles kept in the frame's first strip, and each strip is filled
+    /// from them, in the fast memory strips are drawn in. A frame of more
+    /// than one batch (a 2D object between meshes, or more triangles than
+    /// Mesh3DSettings holds) cannot be drawn so, and whole frames are from
+    /// then on, until another scene.
+    bool DrawsInStrips(Deki::Scene* scene) const override;
+    /// Not in software, which writes the pixels itself.
+    bool DrawsInBlits(Deki::Scene* scene) const override;
+    /// While there is no mesh in the scene: then it draws nothing.
+    bool DrawsOnlyInBlits(Deki::Scene* scene) const override;
+
+    /// Drawing in strips, it tells where a mesh was and is once any mesh,
+    /// light or the camera changed since the last frame (a mesh's bounds on
+    /// the screen, row by row), and fills only the part asked for: a 3D
+    /// picture that stands still is then not drawn again, but for where 2D
+    /// over it changed, and one that moves leaves what is around it. A mesh made in code is told by its revision
+    /// (Mesh3D::revision); one without is taken to change every frame.
+    bool ReportsChanges() const override { return m_Strips; }
+    /// Also after a frame without a mesh, which left nothing of it to keep to
+    /// a part.
+    bool DrawsParts() const override { return m_Strips || !m_HadMesh; }
+    void AddChanges(Deki::Object* obj, const DekiRendering::RenderContext& ctx,
+                    DekiRendering::DirtyRegion& changed) override;
+    void FinishChanges(const DekiRendering::RenderContext& ctx, DekiRendering::DirtyRegion& changed) override;
+
 private:
+    // What the frame being looked at (contentFrame m_MeasuredFrame) is made
+    // of, as one number, and what m_Raster's triangles were made of; 0 for
+    // what may change every frame.
+    uint64_t m_Measured = 0;
+    uint64_t m_Kept = 0;
+    uint32_t m_MeasuredFrame = 0;
+    bool m_KeptActive = false;
+    // Where the meshes lie in each kSpanRows rows of the screen, left to
+    // right, in the frame being looked at and in the last one drawn: the
+    // columns that change once anything does. Empty where it is not known.
+    struct Span
+    {
+        int32_t left, right;
+    };
+    static constexpr int kSpanRows = 8;
+    std::vector<Span> m_Spans, m_LastSpans;
+    Deki::Mat4 m_MeasuredToClip;
+    /// Adds where a box lies on the screen to m_Spans, or empties them when
+    /// it cannot be told: part of it is behind the eye.
+    void AddSpans(const Deki::Vector3& boxMin, const Deki::Vector3& boxMax, const Deki::Mat4& toClip, int32_t width,
+                  int32_t height);
+    // The part of the strip to fill, in its own pixels; empty for all of it.
+    Deki::Rect m_StripPart = {};
+    /// Whether `scene`'s meshes are drawn by the software rasteriser, known
+    /// before the frame starts.
+    bool InSoftware(const Deki::Scene* scene) const;
+    /// The frame's clear, taken as the colour under the next fill's
+    /// triangles, or made now.
+    void TakeClear();
+    // Drawing strip by strip: which rows the strip has (m_Buffer holds only
+    // them), whether it is a later one of a frame whose triangles are kept,
+    // and whether its batch is filled.
+    bool m_Strips = false;
+    // A mesh was drawn in the last frame.
+    bool m_HadMesh = false;
+    bool m_LaterStrip = false;
+    bool m_StripFilled = false;
+    // This strip starts from the clear alone, which the raster draws.
+    bool m_TookClear = false;
+    int32_t m_StripTop = 0;
+    int32_t m_StripRows = 0;
+    // The frame (RenderContext::contentFrame) whose triangles m_Raster holds,
+    // and whether it has a 3D camera.
+    uint32_t m_StripFrame = 0;
+    bool m_StripFrameActive = false;
+    // The scene whose frames do not fit in one batch, by its serial, 0 for none.
+    void NoStrips(const char* why);
+    uint32_t m_WholeSceneSerial = 0;
+    uint32_t m_SceneSerial = 0;
+
     /// Fills the tiles for everything binned so far and starts a fresh batch.
-    void Flush();
+    void Flush(const DekiRendering::NextStrip* next = nullptr);
     /// Ends the batch, telling a GPU drawing the 2D what it wrote.
-    void EndBatch();
+    /// `next`: the strip after this one (RenderContext::next), or null.
+    void EndBatch(const DekiRendering::NextStrip* next = nullptr);
     /// Draws the batch's ground, held back until its other solid meshes drew.
     void DrawGround();
     /// Draws the batch's backdrops, held back until its other meshes drew.

@@ -15,6 +15,7 @@
 
 #include "Deki3DAPI.h"
 #include "Mesh3D.h"
+#include "Mesh3DPixels.h"
 
 #include <cstdint>
 #include <string>
@@ -78,6 +79,33 @@ struct RasterConfig
     /// Tile edge in pixels. The per-tile depth buffer is tileSize^2 * 2 bytes.
     /// Software only.
     int tileSize = 32;
+
+    /// How wide a tile is, where wider than tall is faster: 0 is tileSize. A
+    /// triangle is set up again for each tile it touches, so fewer tiles cost
+    /// less wherever the frame's rows being filled are in fast memory, as a
+    /// strip's are. A frame of several samples a pixel keeps square tiles,
+    /// which its colour is held in. The picture is the same. Software only.
+    int tileWidth = 0;
+
+    /// Draws fewer pixels and works out the rest: for a picture that moves,
+    /// on a small processor. The 2D is drawn whole. Only over a clear, where
+    /// nothing is drawn before the meshes, and in place of several samples a
+    /// pixel. A quarter is for a frame drawn in strips; in a buffer of its
+    /// own, which may take several batches, it is half. Software only.
+    Mesh3DPixels pixels = Mesh3DPixels::All;
+
+    /// How far off, in texels, a texture may be for a triangle to be drawn
+    /// without perspective, which steps evenly across it and costs a row a
+    /// third: one that is small or faces the eye is the same to a part of a
+    /// texel. 0 draws every triangle in perspective. Software only.
+    float linearError = 0.0f;
+
+    /// Smooths the edges of what is drawn: each pixel an edge runs beside
+    /// takes in the colour across it by how much of the pixel the edge
+    /// covers. One sample a pixel stays one, so it costs a part of what
+    /// several do. For a frame of 24 or 32 bits a pixel, of one batch, that
+    /// draws all of them or a quarter. Software only.
+    bool smoothEdges = false;
 
     /// Splits each span and does the perspective divide at the split points,
     /// interpolating linearly between. The divide then costs once per
