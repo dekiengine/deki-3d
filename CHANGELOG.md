@@ -26,6 +26,13 @@ alongside one that has them.
   place of `(void)x`, `()` in place of `(void)` in parameter lists,
   `std::unique_ptr` in place of `delete` on each error path.
 
+## 0.60.0
+
+### Changed
+- Code moved off C idioms, with no change in behaviour: `[[maybe_unused]]` in
+  place of `(void)x`, `()` in place of `(void)` in parameter lists,
+  `std::unique_ptr` in place of `delete` on each error path.
+
 ## 0.50.0
 
 ### Added
