@@ -482,7 +482,7 @@ TEST(RasterSpans, ACheckerboardInOtherFormatsIsTheSame)
         {
             ASSERT_EQ(rgb.pixels[i * 3 + c], argb.pixels[i * 4 + 2 - c]) << "at " << i;
         }
-        const int v = small.pixels[i * 2] | (small.pixels[i * 2 + 1] << 8);
+        const int v = DekiPixel::Load565(&small.pixels[i * 2]);
         const int five = (v >> 11) << 3;
         ASSERT_LE(std::abs(int(rgb.pixels[i * 3]) - five), 24) << "at " << i;
     }
@@ -524,10 +524,10 @@ TEST(RasterSpans, TunedLoopsDrawWhatTheGenericLoopDraws)
                     {
                         const uint8_t* rgb = &rgb888.pixels[static_cast<size_t>(i) * 3];
                         const uint8_t* top = &generic.pixels[static_cast<size_t>(i) * 3];
-                        const int want565 = top[0] | (top[1] << 8);
+                        const int want565 = DekiPixel::Load565(top);
                         uint8_t packed[2];
                         DekiPixel::Store565(packed, DekiPixel::PackRGB565(rgb[0], rgb[1], rgb[2]));
-                        const int got565 = packed[0] | (packed[1] << 8);
+                        const int got565 = DekiPixel::Load565(packed);
                         if (got565 != want565 && ++mismatches <= 3)
                         {
                             ADD_FAILURE() << "RGB888 pixel " << i % kWidth << "," << i / kWidth << ": " << std::hex
@@ -931,7 +931,7 @@ TEST(RasterSpans, AQuarterIsTheSmallerFrameSmoothed)
                                 int got, most = 4;
                                 if (format == Deki::ColorFormat::RGB565)
                                 {
-                                    const int v = quarter.pixels[i * 2] | (quarter.pixels[i * 2 + 1] << 8);
+                                    const int v = DekiPixel::Load565(&quarter.pixels[i * 2]);
                                     got = c == 0 ? (v >> 11) << 3 : c == 1 ? ((v >> 5) & 63) << 2 : (v & 31) << 3;
                                     most = 24;
                                 }
