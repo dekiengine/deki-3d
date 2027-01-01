@@ -74,5 +74,15 @@
     "General": "一般",
     "Mesh Laid Over Component": "メッシュ重ね描きコンポーネント",
     "Mesh Source Component": "メッシュソースコンポーネント",
-    "Mesh Stand In Component": "メッシュ代役コンポーネント"
+    "Mesh Stand In Component": "メッシュ代役コンポーネント",
+    "Half": "半分",
+    "Quarter": "4 分の 1",
+    "Linear Error": "線形の誤差",
+    "Pixels": "ピクセル",
+    "Smooth Edges": "なめらかなエッジ",
+    "Software Antialiasing": "ソフトウェアアンチエイリアス",
+    "Software only: draw each pixel with several samples, which smooths the stairs along edges and the shimmer of small texels. The fill costs that many times over, so on a board it suits a picture that stands still: a game can turn it off while something moves.": "ソフトウェアのみ: 各ピクセルを複数のサンプルで描き、エッジの階段や細かいテクセルのちらつきをなめらかにします。塗る手間がサンプル数の倍だけ増えるので、ボードでは動かない画像に向きます。何かが動いている間はゲームから切れます。",
+    "Software only: draws half of the pixels, as the squares of one colour of a chessboard, or a quarter of them, and works out the rest, with soft edges: far more frames of a picture that moves, on a small processor. The 2D stays sharp. A game may lower it as something starts to move and go back to All as it stops. Quarter is for a frame drawn in strips; any other draws half.": "ソフトウェアのみ: ピクセルの半分 (チェス盤の片方の色のマス) または 4 分の 1 だけを描き、残りは計算で補います。エッジはやわらかくなり、小さなプロセッサーでも動く画像のフレーム数が大きく増えます。2D は鮮明なままです。何かが動き始めたら下げ、止まったらすべてに戻す、という使い方ができます。4 分の 1 はストリップで描くフレーム用で、それ以外では半分になります。",
+    "Software only: how far off, in texels, a texture may be to draw a small triangle without perspective, which is faster. 0.5 is not seen; 0 draws every triangle in perspective.": "ソフトウェアのみ: 小さな三角形を遠近なしで速く描くときに許す、テクスチャのずれ (テクセル単位) です。0.5 なら見た目にわかりません。0 ではすべての三角形を遠近付きで描きます。",
+    "Software only: smooths the stairs along edges, at a part of what several samples cost. For a screen of 24 or 32 bits a pixel, with all of its pixels drawn or a quarter: half has soft edges already.": "ソフトウェアのみ: 複数サンプルよりずっと少ない手間で、エッジの階段をなめらかにします。1 ピクセル 24 または 32 ビットの画面で、すべてのピクセルか 4 分の 1 を描くときに使えます。半分のときはもともとエッジがやわらかくなります。"
 }

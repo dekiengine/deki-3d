@@ -74,5 +74,15 @@
     "General": "常规",
     "Mesh Laid Over Component": "网格叠加组件",
     "Mesh Source Component": "网格来源组件",
-    "Mesh Stand In Component": "网格替身组件"
+    "Mesh Stand In Component": "网格替身组件",
+    "Half": "一半",
+    "Quarter": "四分之一",
+    "Linear Error": "线性误差",
+    "Pixels": "像素",
+    "Smooth Edges": "平滑边缘",
+    "Software Antialiasing": "软件抗锯齿",
+    "Software only: draw each pixel with several samples, which smooths the stairs along edges and the shimmer of small texels. The fill costs that many times over, so on a board it suits a picture that stands still: a game can turn it off while something moves.": "仅软件：每个像素用多个采样绘制，使边缘的锯齿和细小纹素的闪烁变平滑。填充开销会成倍增加，所以在开发板上适合静止的画面：有东西移动时，游戏可以把它关掉。",
+    "Software only: draws half of the pixels, as the squares of one colour of a chessboard, or a quarter of them, and works out the rest, with soft edges: far more frames of a picture that moves, on a small processor. The 2D stays sharp. A game may lower it as something starts to move and go back to All as it stops. Quarter is for a frame drawn in strips; any other draws half.": "仅软件：只绘制一半的像素（如同棋盘上一种颜色的格子）或四分之一，其余由计算得出，边缘较柔和：在小型处理器上，移动画面的帧数会高得多。2D 保持清晰。游戏可以在有东西开始移动时调低，停下时再恢复为全部。四分之一用于以条带绘制的帧；其他情况绘制一半。",
+    "Software only: how far off, in texels, a texture may be to draw a small triangle without perspective, which is faster. 0.5 is not seen; 0 draws every triangle in perspective.": "仅软件：为了更快地不带透视绘制小三角形，允许纹理偏差多少纹素。0.5 看不出来；0 则所有三角形都带透视绘制。",
+    "Software only: smooths the stairs along edges, at a part of what several samples cost. For a screen of 24 or 32 bits a pixel, with all of its pixels drawn or a quarter: half has soft edges already.": "仅软件：以远低于多重采样的开销平滑边缘的锯齿。用于每像素 24 或 32 位、绘制全部像素或四分之一像素的屏幕：绘制一半时边缘本来就是柔和的。"
 }

@@ -74,5 +74,15 @@
     "General": "일반",
     "Mesh Laid Over Component": "메시 겹쳐 그리기 컴포넌트",
     "Mesh Source Component": "메시 소스 컴포넌트",
-    "Mesh Stand In Component": "메시 대역 컴포넌트"
+    "Mesh Stand In Component": "메시 대역 컴포넌트",
+    "Half": "절반",
+    "Quarter": "4분의 1",
+    "Linear Error": "선형 오차",
+    "Pixels": "픽셀",
+    "Smooth Edges": "부드러운 가장자리",
+    "Software Antialiasing": "소프트웨어 안티에일리어싱",
+    "Software only: draw each pixel with several samples, which smooths the stairs along edges and the shimmer of small texels. The fill costs that many times over, so on a board it suits a picture that stands still: a game can turn it off while something moves.": "소프트웨어 전용: 각 픽셀을 여러 샘플로 그려 가장자리의 계단과 작은 텍셀의 깜박임을 부드럽게 합니다. 채우는 비용이 샘플 수만큼 늘어나므로 보드에서는 멈춰 있는 그림에 맞습니다. 무언가 움직이는 동안에는 게임에서 끌 수 있습니다.",
+    "Software only: draws half of the pixels, as the squares of one colour of a chessboard, or a quarter of them, and works out the rest, with soft edges: far more frames of a picture that moves, on a small processor. The 2D stays sharp. A game may lower it as something starts to move and go back to All as it stops. Quarter is for a frame drawn in strips; any other draws half.": "소프트웨어 전용: 픽셀의 절반(체스판에서 한 가지 색 칸) 또는 4분의 1만 그리고 나머지는 계산해 채웁니다. 가장자리는 부드러워지고, 작은 프로세서에서 움직이는 그림의 프레임 수가 크게 늘어납니다. 2D는 선명하게 유지됩니다. 게임은 무언가 움직이기 시작하면 낮추고 멈추면 전부로 되돌릴 수 있습니다. 4분의 1은 스트립으로 그리는 프레임용이며, 그 밖에는 절반을 그립니다.",
+    "Software only: how far off, in texels, a texture may be to draw a small triangle without perspective, which is faster. 0.5 is not seen; 0 draws every triangle in perspective.": "소프트웨어 전용: 작은 삼각형을 원근 없이 더 빠르게 그릴 때 허용하는 텍스처 오차(텍셀)입니다. 0.5는 눈에 띄지 않으며, 0이면 모든 삼각형을 원근으로 그립니다.",
+    "Software only: smooths the stairs along edges, at a part of what several samples cost. For a screen of 24 or 32 bits a pixel, with all of its pixels drawn or a quarter: half has soft edges already.": "소프트웨어 전용: 여러 샘플을 쓰는 것보다 훨씬 적은 비용으로 가장자리의 계단을 부드럽게 합니다. 픽셀당 24비트나 32비트 화면에서 모든 픽셀 또는 4분의 1을 그릴 때 씁니다. 절반일 때는 가장자리가 이미 부드럽습니다."
 }
