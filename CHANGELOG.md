@@ -21,11 +21,6 @@ alongside one that has them.
   (half or a quarter are drawn and the rest worked out) and `smoothEdges`
   (edges smoothed at one sample a pixel).
 
-### Changed
-- Code moved off C idioms, with no change in behaviour: `[[maybe_unused]]` in
-  place of `(void)x`, `()` in place of `(void)` in parameter lists,
-  `std::unique_ptr` in place of `delete` on each error path.
-
 ## 0.60.0
 
 ### Changed
